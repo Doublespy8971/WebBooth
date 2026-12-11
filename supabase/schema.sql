@@ -902,11 +902,3 @@ grant execute on function public.set_room_music(text, uuid, text, text, text, in
 -- Ensure PostgREST service_role has schema usage and reload PostgREST schema cache immediately
 grant usage on schema public to service_role;
 notify pgrst, 'reload schema';
-
--- Optional: Expired room photos + rows are already cleaned up by Vercel Cron (/api/cron/cleanup-expired).
--- Only uncomment below if you have enabled the pg_cron extension in Supabase Database -> Extensions:
--- select cron.schedule(
---   'cleanup-expired-webbooth-rooms',
---   '0 * * * *',
---   $select public.cleanup_expired_rooms();$
--- );
