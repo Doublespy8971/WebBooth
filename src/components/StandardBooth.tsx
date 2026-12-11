@@ -10,14 +10,21 @@ import {
   Download,
   Loader2,
   Lock,
+  Music2,
   RefreshCw,
   RotateCcw,
   Share,
   Sparkles,
+  Video,
+  VideoOff,
   X,
 } from "lucide-react";
 import { useCamera } from "@/hooks/useCamera";
-import type { BroadcastHandler } from "@/hooks/useRoomPresence";
+import type {
+  BroadcastHandler,
+  ChannelStatus,
+} from "@/hooks/useRoomPresence";
+import { useWebRtcVideo } from "@/hooks/useWebRtcVideo";
 import {
   getPhotoFilter,
   isPhotoFilterId,
@@ -39,7 +46,9 @@ interface StandardBoothProps {
   participantId: string;
   slot: RoomSlot;
   bothConnected: boolean;
+  channelStatus: ChannelStatus;
   partnerCameraReady: boolean;
+  songTitle: string | null;
   onCameraReadyChange: (ready: boolean) => Promise<void>;
   sendEvent: (event: string, payload: Record<string, unknown>) => Promise<void>;
   subscribeEvent: (event: string, handler: BroadcastHandler) => () => void;
@@ -67,15 +76,37 @@ interface DownloadUrlResponse {
 }
 
 function generateSessionUuid(): string {
-  if (typeof window !== "undefined" && typeof window.crypto?.randomUUID === "function") {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.crypto?.randomUUID === "function"
+  ) {
     return window.crypto.randomUUID();
   }
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+    "",
+  );
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** SVG rough torn paper edge used on top and bottom of the white vertical strip. */
+function RoughPaperEdge({ flip = false }: { flip?: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 360 14"
+      preserveAspectRatio="none"
+      className={`block h-3.5 w-full text-white ${flip ? "rotate-180" : ""}`}
+    >
+      <path
+        fill="currentColor"
+        d="M0,14 L0,6 L14,9 L28,4 L44,8 L59,3 L75,9 L91,5 L108,10 L124,4 L141,8 L157,3 L174,9 L191,5 L208,10 L225,4 L242,8 L259,3 L276,9 L293,5 L310,9 L327,4 L344,8 L360,5 L360,14 Z"
+      />
+    </svg>
+  );
 }
 
 export function StandardBooth({
@@ -83,7 +114,9 @@ export function StandardBooth({
   participantId,
   slot,
   bothConnected,
+  channelStatus,
   partnerCameraReady,
+  songTitle,
   onCameraReadyChange,
   sendEvent,
   subscribeEvent,
@@ -92,6 +125,7 @@ export function StandardBooth({
   const {
     videoRef,
     getVideoElement,
+    stream: localStream,
     status: cameraStatus,
     error: cameraError,
     startCamera,
@@ -102,11 +136,16 @@ export function StandardBooth({
   const [currentPose, setCurrentPose] = useState<number>(0);
   const [countdownValue, setCountdownValue] = useState<number | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
-  const [poseMessage, setPoseMessage] = useState<string | null>(null);
 
-  const [localThumbnails, setLocalThumbnails] = useState<(string | null)[]>(
-    () => Array(STANDARD_TOTAL_POSES).fill(null),
+  // Frozen preview frames per pose (0..3) so captured frames freeze in place right inside the strip
+  const [myFrozenFrames, setMyFrozenFrames] = useState<(string | null)[]>(() =>
+    Array(STANDARD_TOTAL_POSES).fill(null),
   );
+  const [friendFrozenFrames, setFriendFrozenFrames] = useState<
+    (string | null)[]
+  >(() => Array(STANDARD_TOTAL_POSES).fill(null));
+  const [capturedPoseCount, setCapturedPoseCount] = useState(0);
+
   const [localUploadedCount, setLocalUploadedCount] = useState(0);
   const [partnerUploadedCount, setPartnerUploadedCount] = useState(0);
 
@@ -119,12 +158,31 @@ export function StandardBooth({
     null,
   );
   const [stripFilename, setStripFilename] = useState<string>(
-    `webbooth-${roomCode.toLowerCase()}.png`,
+    `duobooth-together-${roomCode.toLowerCase()}.png`,
   );
   const [uploadedToStorage, setUploadedToStorage] = useState(false);
   const [canWebShareFile, setCanWebShareFile] = useState(false);
 
   const [boothError, setBoothError] = useState<string | null>(null);
+
+  // Live WebRTC peer-to-peer video (video only, STUN + optional TURN)
+  const {
+    remoteStream,
+    remoteVideoRef,
+    getRemoteVideoElement,
+    rtcStatus,
+    rtcError,
+    reconnect: reconnectVideo,
+  } = useWebRtcVideo({
+    enabled: phase !== "result",
+    localStream,
+    participantId,
+    slot,
+    bothConnected,
+    channelStatus,
+    sendEvent,
+    subscribeEvent,
+  });
 
   // Refs to coordinate async shoot timers without stale closures
   const activeSessionRef = useRef<string | null>(null);
@@ -136,7 +194,7 @@ export function StandardBooth({
   const uploadedKeysRef = useRef<Set<string>>(new Set());
   const assemblingStartedRef = useRef<boolean>(false);
   const stripReadyResolverRef = useRef<(() => void) | null>(null);
-  const localThumbUrlsRef = useRef<string[]>([]);
+  const frozenObjectUrlsRef = useRef<string[]>([]);
   const stripUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -144,9 +202,10 @@ export function StandardBooth({
   }, [phase]);
 
   // Report local camera readiness through Supabase Realtime Presence
+  // (also re-syncs whenever Realtime reconnects or partner rejoins after a refresh)
   useEffect(() => {
     void onCameraReadyChange(cameraStatus === "ready");
-  }, [cameraStatus, onCameraReadyChange]);
+  }, [cameraStatus, channelStatus, bothConnected, onCameraReadyChange]);
 
   useEffect(() => {
     return () => {
@@ -165,11 +224,11 @@ export function StandardBooth({
     }
   }, []);
 
-  const revokeThumbnails = useCallback(() => {
-    for (const url of localThumbUrlsRef.current) {
+  const revokeFrozenUrls = useCallback(() => {
+    for (const url of frozenObjectUrlsRef.current) {
       URL.revokeObjectURL(url);
     }
-    localThumbUrlsRef.current = [];
+    frozenObjectUrlsRef.current = [];
   }, []);
 
   const revokeStripUrl = useCallback(() => {
@@ -192,10 +251,10 @@ export function StandardBooth({
   useEffect(() => {
     return () => {
       clearScheduledWork();
-      revokeThumbnails();
+      revokeFrozenUrls();
       revokeStripUrl();
     };
-  }, [clearScheduledWork, revokeThumbnails, revokeStripUrl]);
+  }, [clearScheduledWork, revokeFrozenUrls, revokeStripUrl]);
 
   // Upload a single Blob to private Supabase Storage via server-issued Signed Upload URL
   const uploadBlobViaSignedUrl = useCallback(
@@ -243,22 +302,20 @@ export function StandardBooth({
     [roomCode, participantId],
   );
 
-  // Assemble both halves into the vertical strip PNG & upload strip to private Storage via Signed URL
+  // Assemble both full-quality local captures into the vertical strip PNG & upload to private Storage
   const assembleAndUploadStrip = useCallback(
     async (sessionId: string, filterId: PhotoFilterId) => {
       if (assemblingStartedRef.current) return;
       assemblingStartedRef.current = true;
 
       setPhase("assembling");
-      setAssemblingStatus("Waiting for all 8 frames to finish uploading…");
+      setAssemblingStatus("Waiting for all 8 full-quality frames…");
       setBoothError(null);
 
       try {
-        // Wait for our own 4 frame uploads to settle first
         await Promise.all(uploadPromisesRef.current);
         if (activeSessionRef.current !== sessionId) return;
 
-        // Poll signed session URLs until all 8 frames (4 from each slot) are in private Storage
         let sessionUrls: SessionUrlsResponse | null = null;
         const maxAttempts = 25;
 
@@ -281,7 +338,7 @@ export function StandardBooth({
           }
 
           if (res.status === 409) {
-            setAssemblingStatus("Waiting for your partner's frames…");
+            setAssemblingStatus("Waiting for your friend's photos…");
             await new Promise((r) => setTimeout(r, 800));
             continue;
           }
@@ -296,18 +353,19 @@ export function StandardBooth({
 
         if (!sessionUrls) {
           throw new Error(
-            "Timed out waiting for your partner's photos to finish uploading. Try retaking the strip.",
+            "Timed out waiting for your friend's photos to finish uploading. Try retaking the strip.",
           );
         }
 
         if (activeSessionRef.current !== sessionId) return;
-        setAssemblingStatus("Combining both halves into your vertical strip…");
+        setAssemblingStatus("Combining both halves into your photo strip…");
 
         const composedBlob = await composeVerticalStrip({
           slot1Urls: sessionUrls.slot1Urls,
           slot2Urls: sessionUrls.slot2Urls,
           roomCode,
           filterId,
+          modeLabel: "TOGETHER",
         });
 
         if (activeSessionRef.current !== sessionId) return;
@@ -319,8 +377,7 @@ export function StandardBooth({
         setStripBlob(composedBlob);
         setStripPreviewUrl(objectUrl);
 
-        // Check Web Share API file support (great for iPhone Safari "Save Image")
-        const filename = `webbooth-${roomCode.toLowerCase()}.png`;
+        const filename = `duobooth-together-${roomCode.toLowerCase()}.png`;
         setStripFilename(filename);
         try {
           const shareFile = new File([composedBlob], filename, {
@@ -337,66 +394,66 @@ export function StandardBooth({
           setCanWebShareFile(false);
         }
 
-        // Upload final combined strip PNG to private Supabase Storage via Signed Upload URL.
-        // Slot 1 uploads primary to avoid concurrent upserts to the same key;
-        // Slot 2 waits briefly for Slot 1's broadcast and falls back to uploading if needed.
-        setAssemblingStatus("Saving strip to private storage…");
-        if (slot === 1) {
-          await uploadBlobViaSignedUrl(composedBlob, sessionId, "strip");
-          await sendEvent("standard_strip_ready", { sessionId });
-        } else {
-          await new Promise<void>((resolve) => {
-            const timeout = window.setTimeout(() => {
-              stripReadyResolverRef.current = null;
-              resolve();
-            }, 3500);
-            stripReadyResolverRef.current = () => {
-              window.clearTimeout(timeout);
-              stripReadyResolverRef.current = null;
-              resolve();
-            };
-          });
-        }
-        if (activeSessionRef.current !== sessionId) return;
+        // Transition immediately to result view so download is instant
+        setPhase("result");
 
-        // Request server-signed download URL for the saved strip (Slot 2 uploads as fallback if not yet present)
-        let dlRes = await fetch("/api/rooms/storage/download-url", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            code: roomCode,
-            participantId,
-            sessionId,
-          }),
-        });
+        // Persist combined strip to private Supabase Storage in background
+        void (async () => {
+          try {
+            if (slot === 1) {
+              await uploadBlobViaSignedUrl(composedBlob, sessionId, "strip");
+              await sendEvent("standard_strip_ready", { sessionId });
+            } else {
+              await new Promise<void>((resolve) => {
+                const timeout = window.setTimeout(() => {
+                  stripReadyResolverRef.current = null;
+                  resolve();
+                }, 3500);
+                stripReadyResolverRef.current = () => {
+                  window.clearTimeout(timeout);
+                  stripReadyResolverRef.current = null;
+                  resolve();
+                };
+              });
+            }
+            if (activeSessionRef.current !== sessionId) return;
 
-        if (!dlRes.ok && slot === 2) {
-          await uploadBlobViaSignedUrl(composedBlob, sessionId, "strip");
-          if (activeSessionRef.current !== sessionId) return;
-          dlRes = await fetch("/api/rooms/storage/download-url", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              code: roomCode,
-              participantId,
-              sessionId,
-            }),
-          });
-        }
+            let dlRes = await fetch("/api/rooms/storage/download-url", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                code: roomCode,
+                participantId,
+                sessionId,
+              }),
+            });
 
-        setUploadedToStorage(true);
+            if (!dlRes.ok && slot === 2) {
+              await uploadBlobViaSignedUrl(composedBlob, sessionId, "strip");
+              if (activeSessionRef.current !== sessionId) return;
+              dlRes = await fetch("/api/rooms/storage/download-url", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  code: roomCode,
+                  participantId,
+                  sessionId,
+                }),
+              });
+            }
 
-        if (dlRes.ok) {
-          const dlData = (await dlRes.json()) as DownloadUrlResponse;
-          if (activeSessionRef.current === sessionId) {
-            setSignedDownloadUrl(dlData.downloadUrl);
-            setStripFilename(dlData.filename);
+            if (activeSessionRef.current === sessionId) {
+              setUploadedToStorage(true);
+              if (dlRes.ok) {
+                const dlData = (await dlRes.json()) as DownloadUrlResponse;
+                setSignedDownloadUrl(dlData.downloadUrl);
+                setStripFilename(dlData.filename);
+              }
+            }
+          } catch (bgErr) {
+            console.warn("[DuoBooth] Background strip sync error:", bgErr);
           }
-        }
-
-        if (activeSessionRef.current === sessionId) {
-          setPhase("result");
-        }
+        })();
       } catch (err) {
         if (activeSessionRef.current !== sessionId) return;
         const message =
@@ -407,10 +464,17 @@ export function StandardBooth({
         setPhase("ready");
       }
     },
-    [roomCode, participantId, slot, revokeStripUrl, uploadBlobViaSignedUrl, sendEvent],
+    [
+      roomCode,
+      participantId,
+      slot,
+      revokeStripUrl,
+      uploadBlobViaSignedUrl,
+      sendEvent,
+    ],
   );
 
-  // Capture a single pose and upload it immediately to private Storage via signed URL
+  // Capture local full-quality pose (plus instant remote preview freeze) and upload local pose
   const captureAndUploadPose = useCallback(
     async (sessionId: string, poseIndex: number, filterId: PhotoFilterId) => {
       const videoEl = getVideoElement();
@@ -422,27 +486,43 @@ export function StandardBooth({
       setIsFlashing(true);
       scheduleTimeout(() => setIsFlashing(false), 220);
 
-      const blob = await captureFilteredFrameBlob(videoEl, filterId, true);
+      // Capture full-quality local frame + optional instant preview freeze of friend's WebRTC video
+      const remoteVideoEl = getRemoteVideoElement();
+      const [localBlob, remotePreviewBlob] = await Promise.all([
+        captureFilteredFrameBlob(videoEl, filterId, true),
+        remoteVideoEl && remoteVideoEl.videoWidth > 0 && remoteVideoEl.videoHeight > 0
+          ? captureFilteredFrameBlob(remoteVideoEl, filterId, true).catch(
+              () => null,
+            )
+          : Promise.resolve(null),
+      ]);
+
       if (activeSessionRef.current !== sessionId) return;
 
-      // Update local filmstrip thumbnail immediately
-      const thumbUrl = URL.createObjectURL(blob);
-      localThumbUrlsRef.current.push(thumbUrl);
-      setLocalThumbnails((prev) => {
+      // Freeze captured frames right in place inside the vertical strip
+      const myThumbUrl = URL.createObjectURL(localBlob);
+      frozenObjectUrlsRef.current.push(myThumbUrl);
+      setMyFrozenFrames((prev) => {
         const next = [...prev];
-        next[poseIndex - 1] = thumbUrl;
+        next[poseIndex - 1] = myThumbUrl;
         return next;
       });
 
-      setPoseMessage(
-        poseIndex < STANDARD_TOTAL_POSES
-          ? `Pose ${poseIndex}/${STANDARD_TOTAL_POSES} captured — next pose coming up!`
-          : `All ${STANDARD_TOTAL_POSES} poses captured!`,
-      );
+      if (remotePreviewBlob) {
+        const friendThumbUrl = URL.createObjectURL(remotePreviewBlob);
+        frozenObjectUrlsRef.current.push(friendThumbUrl);
+        setFriendFrozenFrames((prev) => {
+          const next = [...prev];
+          next[poseIndex - 1] = friendThumbUrl;
+          return next;
+        });
+      }
 
-      // Upload captured pose half via Signed Upload URL in parallel
+      setCapturedPoseCount(poseIndex);
+
+      // Upload full-quality local photo via Signed Upload URL in parallel
       const uploadTask = (async () => {
-        await uploadBlobViaSignedUrl(blob, sessionId, "frame", poseIndex);
+        await uploadBlobViaSignedUrl(localBlob, sessionId, "frame", poseIndex);
         if (activeSessionRef.current !== sessionId) return;
 
         uploadedKeysRef.current.add(`${slot}-${poseIndex}`);
@@ -457,7 +537,6 @@ export function StandardBooth({
 
       uploadPromisesRef.current.push(uploadTask);
 
-      // After Pose 4 is snapped, begin assembly right away (waits for uploads + partner)
       if (poseIndex === STANDARD_TOTAL_POSES) {
         scheduleTimeout(() => {
           if (activeSessionRef.current === sessionId) {
@@ -468,6 +547,7 @@ export function StandardBooth({
     },
     [
       getVideoElement,
+      getRemoteVideoElement,
       scheduleTimeout,
       uploadBlobViaSignedUrl,
       slot,
@@ -483,15 +563,16 @@ export function StandardBooth({
     uploadedKeysRef.current.clear();
     assemblingStartedRef.current = false;
 
-    revokeThumbnails();
+    revokeFrozenUrls();
     revokeStripUrl();
 
     setPhase("ready");
     setCurrentPose(0);
     setCountdownValue(null);
     setIsFlashing(false);
-    setPoseMessage(null);
-    setLocalThumbnails(Array(STANDARD_TOTAL_POSES).fill(null));
+    setMyFrozenFrames(Array(STANDARD_TOTAL_POSES).fill(null));
+    setFriendFrozenFrames(Array(STANDARD_TOTAL_POSES).fill(null));
+    setCapturedPoseCount(0);
     setLocalUploadedCount(0);
     setPartnerUploadedCount(0);
     setStripPreviewUrl(null);
@@ -499,7 +580,7 @@ export function StandardBooth({
     setSignedDownloadUrl(null);
     setUploadedToStorage(false);
     setBoothError(null);
-  }, [clearScheduledWork, revokeThumbnails, revokeStripUrl]);
+  }, [clearScheduledWork, revokeFrozenUrls, revokeStripUrl]);
 
   // Subscribe to Realtime broadcast events for synced filter, countdown, uploads, and retake
   useEffect(() => {
@@ -523,7 +604,7 @@ export function StandardBooth({
       if (!sessionId) return;
 
       clearScheduledWork();
-      revokeThumbnails();
+      revokeFrozenUrls();
       revokeStripUrl();
 
       activeSessionRef.current = sessionId;
@@ -536,8 +617,9 @@ export function StandardBooth({
       setPhase("shooting");
       setCurrentPose(1);
       setCountdownValue(3);
-      setPoseMessage("Get ready for pose 1!");
-      setLocalThumbnails(Array(STANDARD_TOTAL_POSES).fill(null));
+      setMyFrozenFrames(Array(STANDARD_TOTAL_POSES).fill(null));
+      setFriendFrozenFrames(Array(STANDARD_TOTAL_POSES).fill(null));
+      setCapturedPoseCount(0);
       setLocalUploadedCount(0);
       setPartnerUploadedCount(0);
       setStripPreviewUrl(null);
@@ -546,8 +628,6 @@ export function StandardBooth({
       setUploadedToStorage(false);
       setBoothError(null);
 
-      // The initiator broadcasts each pose's countdown trigger (`self: true`)
-      // so both devices stay locked in step on every pose with zero cumulative drift.
       if (initiatorId === participantId) {
         const COUNTDOWN_SECONDS = 3;
         const POSE_INTERVAL_MS = COUNTDOWN_SECONDS * 1000 + 1150;
@@ -597,7 +677,6 @@ export function StandardBooth({
         }
 
         setCurrentPose(poseIndex);
-        setPoseMessage(`Pose ${poseIndex} of ${STANDARD_TOTAL_POSES}`);
 
         const totalMs = countdownSeconds * 1000;
         const startPerf = performance.now();
@@ -626,8 +705,7 @@ export function StandardBooth({
             return;
           }
 
-          const displaySec = Math.ceil(remainingMs / 1000);
-          setCountdownValue(displaySec);
+          setCountdownValue(Math.ceil(remainingMs / 1000));
           rafRef.current = window.requestAnimationFrame(tick);
         };
 
@@ -641,7 +719,8 @@ export function StandardBooth({
       (payload) => {
         const sessionId =
           typeof payload.sessionId === "string" ? payload.sessionId : null;
-        const uploadedSlot = payload.slot === 1 || payload.slot === 2 ? payload.slot : null;
+        const uploadedSlot =
+          payload.slot === 1 || payload.slot === 2 ? payload.slot : null;
         const poseIndex =
           typeof payload.poseIndex === "number" ? payload.poseIndex : 0;
 
@@ -692,7 +771,7 @@ export function StandardBooth({
   }, [
     subscribeEvent,
     clearScheduledWork,
-    revokeThumbnails,
+    revokeFrozenUrls,
     revokeStripUrl,
     participantId,
     scheduleTimeout,
@@ -731,9 +810,8 @@ export function StandardBooth({
   };
 
   const handleDownloadPng = () => {
-    if (!stripPreviewUrl && !signedDownloadUrl) return;
-    // Prefer the direct blob URL for instant offline-safe download; fall back to signed download URL.
-    const href = stripPreviewUrl ?? signedDownloadUrl ?? "";
+    const href = stripPreviewUrl ?? signedDownloadUrl;
+    if (!href) return;
     const link = document.createElement("a");
     link.href = href;
     link.download = stripFilename;
@@ -748,7 +826,7 @@ export function StandardBooth({
     try {
       const file = new File([stripBlob], stripFilename, { type: "image/png" });
       await navigator.share({
-        title: "WebBooth Photobooth Strip",
+        title: "Duo Booth Photo Strip",
         files: [file],
       });
     } catch {
@@ -763,52 +841,280 @@ export function StandardBooth({
     cameraStatus === "ready" &&
     partnerCameraReady;
 
-  return (
-    <section
-      aria-labelledby="standard-booth-heading"
-      className="rounded-3xl border border-[#e8dfd5] bg-white p-4 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.18)] sm:p-8"
-    >
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f0e9e0] pb-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onBackToModes}
-            disabled={phase === "shooting" || phase === "assembling"}
-            className="inline-flex min-h-[44px] touch-manipulation items-center gap-1.5 rounded-xl border border-[#e8dfd5] bg-[#faf6f0] px-3.5 py-2 text-xs font-semibold text-[#1c1917] transition hover:border-[#d4c7b9] hover:bg-[#f2ebe2] disabled:opacity-40 sm:min-h-[38px]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Change mode
-          </button>
+  // Frame index currently showing live video (0..3), or -1 when all 4 are frozen/done
+  const activeFrameIndex =
+    phase === "ready"
+      ? 0
+      : phase === "shooting"
+        ? Math.max(0, Math.min(STANDARD_TOTAL_POSES - 1, currentPose - 1))
+        : -1;
 
-          <div>
-            <h2
-              id="standard-booth-heading"
-              className="font-display text-2xl leading-none text-[#1c1917] sm:text-3xl"
-            >
-              Standard Mode
-            </h2>
-            <p className="mt-1 text-xs text-[#6b625b]">
-              4 synced poses · Split-frame vertical strip
-            </p>
-          </div>
+  const counterPoseDisplay =
+    phase === "shooting"
+      ? Math.max(1, currentPose)
+      : phase === "result" || phase === "assembling"
+        ? STANDARD_TOTAL_POSES
+        : 1;
+
+  const renderHalfContent = (frameIdx: number, halfSlot: RoomSlot) => {
+    const isMyHalf = halfSlot === slot;
+    const frozenUrl = isMyHalf
+      ? myFrozenFrames[frameIdx]
+      : friendFrozenFrames[frameIdx];
+
+    // 1. Captured frame freezes in place!
+    if (frameIdx < capturedPoseCount) {
+      if (frozenUrl) {
+        return (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={frozenUrl}
+            alt={isMyHalf ? `Your pose ${frameIdx + 1}` : `Friend pose ${frameIdx + 1}`}
+            className="h-full w-full object-cover"
+          />
+        );
+      }
+      return (
+        <div className="flex h-full flex-col items-center justify-center bg-[#f6e3ea] p-2 text-center text-[#7a5d68]">
+          <Check className="h-5 w-5 text-[#d94c70]" />
+          <span className="mt-1 text-xs">Captured</span>
         </div>
+      );
+    }
 
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#faf6f0] px-3 py-1.5 text-xs font-semibold text-[#1c1917]">
-          <Sparkles className="h-3.5 w-3.5 text-[#c94a57]" />
-          Filter: {activeFilterDef.label}
+    // 2. Current active frame displays LIVE VIDEO for BOTH halves with synced filter!
+    if (frameIdx === activeFrameIndex) {
+      if (isMyHalf) {
+        if (cameraStatus === "error" && cameraError) {
+          return (
+            <div className="flex h-full flex-col items-center justify-center bg-[#23191e] p-3 text-center text-white">
+              <CameraOff className="h-5 w-5 text-rose-300" />
+              <p className="mt-1.5 text-xs font-semibold leading-tight">
+                {cameraError.title}
+              </p>
+              <button
+                type="button"
+                onClick={() => void startCamera()}
+                className="mt-2 inline-flex min-h-[36px] touch-manipulation items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-[#23191e]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Retry
+              </button>
+            </div>
+          );
+        }
+
+        return (
+          <div className="relative h-full w-full bg-[#23191e]">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="h-full w-full object-cover"
+              style={{
+                transform: "scaleX(-1)",
+                filter: activeFilterDef.cssFilter,
+                WebkitFilter: activeFilterDef.cssFilter,
+              }}
+            />
+            {activeFilterDef.previewOverlay && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{ background: activeFilterDef.previewOverlay }}
+              />
+            )}
+            {cameraStatus !== "ready" && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#23191e]/80 p-2 text-center text-white">
+                <Loader2 className="h-5 w-5 animate-spin" />
+                <span className="mt-1 text-xs">Starting camera…</span>
+              </div>
+            )}
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-full bg-black/55 px-2 py-0.5 text-[11px] text-white backdrop-blur-xs">
+              You
+            </span>
+          </div>
+        );
+      }
+
+      // Friend's live WebRTC video half (same synced filter!)
+      return (
+        <div className="relative h-full w-full bg-[#2b1f25]">
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            muted
+            data-testid="remote-live-video"
+            className={`h-full w-full object-cover transition-opacity duration-200 ${
+              remoteStream ? "opacity-100" : "opacity-0"
+            }`}
+            style={{
+              transform: "scaleX(-1)",
+              filter: activeFilterDef.cssFilter,
+              WebkitFilter: activeFilterDef.cssFilter,
+            }}
+          />
+          {remoteStream && activeFilterDef.previewOverlay && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{ background: activeFilterDef.previewOverlay }}
+            />
+          )}
+
+          {!remoteStream && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-2.5 text-center text-white">
+              {rtcStatus === "failed" ? (
+                <>
+                  <VideoOff className="h-5 w-5 text-rose-300" />
+                  <span className="mt-1 text-xs leading-tight text-rose-100">
+                    Live video blocked
+                  </span>
+                  <button
+                    type="button"
+                    onClick={reconnectVideo}
+                    className="mt-2 inline-flex min-h-[36px] touch-manipulation items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs text-[#23191e]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Reconnect
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin text-pink-200" />
+                  <span className="mt-1 text-xs leading-tight text-pink-100">
+                    {rtcStatus === "reconnecting"
+                      ? "Reconnecting video…"
+                      : "Connecting live video…"}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+
+          <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-full bg-black/55 px-2 py-0.5 text-[11px] text-white backdrop-blur-xs">
+            Friend
+          </span>
+        </div>
+      );
+    }
+
+    // 3. Upcoming frames waiting cleanly
+    return (
+      <div className="flex h-full flex-col items-center justify-center bg-[#fdf4f7] text-[#c7a5b2]">
+        <span className="font-display text-lg">
+          {halfSlot === slot ? "You" : "Friend"}
         </span>
       </div>
+    );
+  };
 
-      {/* Global error banner */}
+  return (
+    <section
+      aria-labelledby="together-booth-heading"
+      className="rounded-3xl border border-[#eed2dc] bg-[#fce8ef] p-4 shadow-[0_18px_48px_-22px_rgba(128,45,76,0.2)] sm:p-6 lg:p-8"
+    >
+      {/* Top utility bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4">
+        <button
+          type="button"
+          onClick={onBackToModes}
+          disabled={phase === "shooting" || phase === "assembling"}
+          className="inline-flex min-h-[44px] touch-manipulation items-center gap-1.5 rounded-2xl border border-[#e9c8d4] bg-white px-3.5 py-2 text-sm text-[#23191e] shadow-2xs transition hover:bg-[#fff6f9] disabled:opacity-40 sm:min-h-[38px]"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Change mode
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
+              rtcStatus === "connected" && remoteStream
+                ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                : rtcStatus === "failed"
+                  ? "bg-rose-50 text-rose-800 ring-1 ring-rose-200"
+                  : "bg-white/90 text-[#6e5a63] ring-1 ring-[#eed2dc]"
+            }`}
+          >
+            {rtcStatus === "connected" && remoteStream ? (
+              <Video className="h-3.5 w-3.5 text-emerald-600" />
+            ) : rtcStatus === "failed" ? (
+              <VideoOff className="h-3.5 w-3.5 text-rose-600" />
+            ) : (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#d94c70]" />
+            )}
+            {rtcStatus === "connected" && remoteStream
+              ? "Live video P2P"
+              : rtcStatus === "failed"
+                ? "Live video failed"
+                : rtcStatus === "reconnecting"
+                  ? "Reconnecting video…"
+                  : "Connecting video…"}
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs text-[#23191e] ring-1 ring-[#eed2dc]">
+            <Sparkles className="h-3.5 w-3.5 text-[#d94c70]" />
+            {activeFilterDef.label}
+          </span>
+        </div>
+      </div>
+
+      {/* Camera permission denial full guidance */}
+      {cameraStatus === "error" && cameraError && (
+        <div
+          role="alert"
+          className="mb-4 flex items-start gap-3 rounded-2xl border border-rose-200 bg-white px-4 py-3 text-sm text-rose-900"
+        >
+          <CameraOff className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+          <div className="flex-1">
+            <p className="font-semibold">{cameraError.title}</p>
+            <p className="mt-0.5 text-xs text-rose-800">
+              {cameraError.description}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void startCamera()}
+            className="inline-flex min-h-[44px] shrink-0 touch-manipulation items-center gap-1.5 rounded-xl bg-[#23191e] px-3.5 py-2 text-xs text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Try again
+          </button>
+        </div>
+      )}
+
+      {/* WebRTC failure banner (clear message + Reconnect button; local capture still works!) */}
+      {rtcStatus === "failed" && rtcError && phase !== "result" && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-col gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <VideoOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <p className="text-xs leading-relaxed sm:text-sm">{rtcError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={reconnectVideo}
+            className="inline-flex min-h-[44px] shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-xl bg-amber-900 px-3.5 py-2 text-xs text-white transition hover:bg-amber-800"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reconnect video
+          </button>
+        </div>
+      )}
+
+      {/* Booth error banner */}
       {boothError && (
         <div
           role="alert"
-          className="mt-4 flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+          className="mb-4 flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           <div className="flex-1">
-            <p className="font-semibold">Booth issue</p>
+            <p className="font-semibold">Booth notice</p>
             <p className="mt-0.5 text-xs text-rose-800">{boothError}</p>
           </div>
           <button
@@ -822,53 +1128,245 @@ export function StandardBooth({
         </div>
       )}
 
-      {/* RESULT PHASE */}
-      {phase === "result" && stripPreviewUrl ? (
-        <div className="mt-6 grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,360px)_1fr]">
-          {/* Rendered Vertical Strip */}
-          <div className="mx-auto w-full max-w-[340px] rounded-2xl border border-[#e5dbd0] bg-[#f4eee6] p-3 shadow-md">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={stripPreviewUrl}
-              alt={`Combined vertical photobooth strip for room ${roomCode}`}
-              className="w-full rounded-xl shadow-sm"
-            />
-          </div>
+      {/* 3-Column Editorial Layout: Left ("4 POSES / 2 PEOPLE"), Center (Vertical Strip), Right (Song + 4 Progress Bars) */}
+      {/* On mobile, Left moves cleanly ABOVE the strip and Right moves cleanly BELOW the strip! */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,370px)_minmax(0,1fr)] lg:gap-8">
+        {/* LEFT COLUMN (Mobile: above strip) */}
+        <div className="flex flex-col items-center text-center lg:sticky lg:top-6 lg:items-start lg:pt-8 lg:text-left">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1 text-xs text-[#d94c70] shadow-2xs ring-1 ring-[#f2cad7]">
+            Together Mode
+          </span>
 
-          {/* Actions & Metadata */}
-          <div className="space-y-6">
-            <div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
-                <Check className="h-3.5 w-3.5" />
-                Strip ready · 4 split frames
-              </span>
-              <h3 className="font-display mt-3 text-3xl text-[#1c1917] sm:text-4xl">
-                Your photobooth strip is ready!
-              </h3>
-              <p className="mt-2 text-sm leading-relaxed text-[#6b625b]">
-                Each of the 4 poses combines Guest 1 on the left and Guest 2 on
-                the right with the{" "}
-                <span className="font-semibold text-[#1c1917]">
-                  {activeFilterDef.label}
-                </span>{" "}
-                filter baked into the saved PNG.
-              </p>
+          <h2
+            id="together-booth-heading"
+            className="font-display mt-3 text-5xl leading-[0.95] tracking-tight text-[#23191e] sm:text-6xl"
+          >
+            <span className="block">4 POSES</span>
+            <span className="block text-[#d94c70]">2 PEOPLE</span>
+          </h2>
+
+          <p className="mt-3 max-w-[240px] text-base leading-snug text-[#6e5a63]">
+            {phase === "result"
+              ? "Your full-quality strip is ready to save or retake!"
+              : "See each other live inside the strip — every shot freezes in place."}
+          </p>
+
+          {/* Readiness badges */}
+          <div className="mt-4 flex flex-wrap justify-center gap-2 lg:justify-start">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
+                cameraStatus === "ready"
+                  ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                  : "bg-white text-[#6e5a63] ring-1 ring-[#eed2dc]"
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" />
+              You: {cameraStatus === "ready" ? "Ready" : "Starting…"}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
+                partnerCameraReady
+                  ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                  : "bg-white text-[#6e5a63] ring-1 ring-[#eed2dc]"
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Friend: {partnerCameraReady ? "Ready" : "Waiting…"}
+            </span>
+          </div>
+        </div>
+
+        {/* CENTER COLUMN: Centered White Vertical Photo Strip with Rough Paper Edge */}
+        <div className="mx-auto w-full max-w-[356px]">
+          <div className="rough-paper-strip">
+            <RoughPaperEdge />
+
+            <div className="bg-white px-3.5 py-2 sm:px-4">
+              {phase === "result" && stripPreviewUrl ? (
+                <div className="space-y-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={stripPreviewUrl}
+                    alt={`Combined vertical photobooth strip for room ${roomCode}`}
+                    className="w-full rounded-sm"
+                  />
+                </div>
+              ) : (
+                <>
+                  {/* Strip top header */}
+                  <div className="mb-2 flex items-center justify-between text-xs text-[#8a6d78]">
+                    <span>DUO BOOTH · TOGETHER</span>
+                    <span className="font-mono text-[11px]">
+                      {counterPoseDisplay}/{STANDARD_TOTAL_POSES}
+                    </span>
+                  </div>
+
+                  {/* 4 Stacked Split Frames */}
+                  <div className="relative space-y-2.5">
+                    {[0, 1, 2, 3].map((frameIdx) => {
+                      const isCurrentFrame = frameIdx === activeFrameIndex;
+                      const isFrozen = frameIdx < capturedPoseCount;
+
+                      return (
+                        <div
+                          key={frameIdx}
+                          className={`relative isolate overflow-hidden border-2 bg-[#23191e] transition-all ${
+                            isCurrentFrame
+                              ? "border-[#d94c70] shadow-[0_6px_18px_-8px_rgba(217,76,112,0.5)]"
+                              : isFrozen
+                                ? "border-[#23191e]"
+                                : "border-[#f0d8e1]"
+                          }`}
+                        >
+                          {/* Split Frame: Left (Slot 1) | Right (Slot 2), combined 3:2 aspect so each half is 3:4 portrait */}
+                          <div className="grid aspect-[3/2] w-full grid-cols-2 gap-[2px] bg-white">
+                            <div className="relative h-full w-full overflow-hidden">
+                              {renderHalfContent(frameIdx, 1)}
+                            </div>
+                            <div className="relative h-full w-full overflow-hidden">
+                              {renderHalfContent(frameIdx, 2)}
+                            </div>
+                          </div>
+
+                          {/* 1/4 Counter Badge on active or captured frame */}
+                          <span
+                            className={`pointer-events-none absolute top-2 left-2 rounded-full px-2.5 py-0.5 text-xs font-semibold backdrop-blur-xs ${
+                              isCurrentFrame
+                                ? "bg-[#d94c70] text-white"
+                                : "bg-black/50 text-white"
+                            }`}
+                          >
+                            {frameIdx + 1}/{STANDARD_TOTAL_POSES}
+                          </span>
+
+                          {/* Synced Countdown Overlay right over the current active frame */}
+                          {isCurrentFrame &&
+                            phase === "shooting" &&
+                            countdownValue !== null && (
+                              <div
+                                aria-live="assertive"
+                                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/20"
+                              >
+                                <span className="font-display text-7xl text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)] sm:text-8xl">
+                                  {countdownValue}
+                                </span>
+                              </div>
+                            )}
+
+                          {/* Shutter Flash Overlay on current frame */}
+                          {isCurrentFrame && isFlashing && (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 bg-white"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Assembling overlay across the strip once all 4 poses are frozen */}
+                    {phase === "assembling" && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center rounded-lg bg-[#23191e]/80 px-5 text-center text-white backdrop-blur-xs">
+                        <Loader2 className="h-8 w-8 animate-spin text-pink-300" />
+                        <p className="font-display mt-3 text-2xl">
+                          Developing your strip…
+                        </p>
+                        <p className="mt-1 text-sm text-pink-100">
+                          {assemblingStatus}
+                        </p>
+                        <p className="mt-1 font-mono text-xs text-pink-200/80">
+                          You {localUploadedCount}/{STANDARD_TOTAL_POSES} · Friend{" "}
+                          {partnerUploadedCount}/{STANDARD_TOTAL_POSES}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Strip handwritten footer */}
+                  <div className="pt-3 pb-1 text-center">
+                    <p className="font-display text-2xl text-[#23191e]">
+                      Duo Booth
+                    </p>
+                    <p className="text-xs text-[#8a6d78]">
+                      Room {roomCode} · {activeFilterDef.label}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
 
-            {uploadedToStorage && (
-              <div className="flex items-center gap-2.5 rounded-2xl border border-[#ece3d9] bg-[#faf6f0] px-4 py-3 text-xs text-[#6b625b]">
-                <Lock className="h-4 w-4 shrink-0 text-emerald-700" />
-                <span>
-                  Uploaded securely to private Supabase Storage via signed URLs.
+            <RoughPaperEdge flip />
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN (Mobile: below strip) — Song Title, 4 Progress Bars, Filters & Controls */}
+        <div className="flex flex-col gap-5 lg:sticky lg:top-6 lg:pt-8">
+          {/* Song Title + 4 Progress Bars Card */}
+          <div className="rounded-2xl border border-[#eed2dc] bg-white/95 p-4 shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#fce8ef] text-[#d94c70]">
+                <Music2 className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs uppercase tracking-wider text-[#8a6d78]">
+                  Now playing
+                </p>
+                <p
+                  data-testid="together-song-title"
+                  className="font-display truncate text-xl leading-tight text-[#23191e]"
+                >
+                  {songTitle || "No song selected"}
+                </p>
+              </div>
+            </div>
+
+            {/* 4 Pose Progress Bars */}
+            <div className="mt-4 space-y-2" aria-label="4 pose progress">
+              <div className="flex items-center justify-between text-xs text-[#6e5a63]">
+                <span>Pose progress</span>
+                <span className="font-mono font-semibold text-[#23191e]">
+                  {phase === "result"
+                    ? `${STANDARD_TOTAL_POSES}/${STANDARD_TOTAL_POSES}`
+                    : `${capturedPoseCount}/${STANDARD_TOTAL_POSES}`}
                 </span>
               </div>
-            )}
 
-            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+              <div className="grid grid-cols-4 gap-2">
+                {[0, 1, 2, 3].map((idx) => {
+                  const done =
+                    phase === "result" || idx < capturedPoseCount;
+                  const active =
+                    phase === "shooting" && idx === currentPose - 1;
+                  return (
+                    <div key={idx} className="space-y-1">
+                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#f7dce6]">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            done
+                              ? "w-full bg-[#d94c70]"
+                              : active
+                                ? "w-2/3 animate-pulse bg-[#e87996]"
+                                : "w-0"
+                          }`}
+                        />
+                      </div>
+                      <span className="block text-center text-[11px] text-[#8a6d78]">
+                        {idx + 1}/4
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Actions (Shoot OR Download / Retake) */}
+          {phase === "result" && stripPreviewUrl ? (
+            <div className="space-y-2.5 rounded-2xl border border-[#eed2dc] bg-white/95 p-4 shadow-xs">
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#1c1917] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#332e2b] sm:w-auto sm:text-sm"
+                className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#23191e] px-5 py-3 text-base text-white shadow-sm transition hover:bg-[#3a2a32]"
               >
                 <Download className="h-4 w-4" />
                 Download PNG
@@ -878,7 +1376,7 @@ export function StandardBooth({
                 <button
                   type="button"
                   onClick={handleShareStrip}
-                  className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] sm:w-auto sm:text-sm"
+                  className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#d94c70] px-5 py-3 text-base text-white shadow-sm transition hover:bg-[#c23f61]"
                 >
                   <Share className="h-4 w-4" />
                   Save / Share Photo
@@ -888,258 +1386,75 @@ export function StandardBooth({
               <button
                 type="button"
                 onClick={handleRetake}
-                className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl border border-[#e2d7ca] bg-white px-5 py-3.5 text-base font-semibold text-[#1c1917] transition hover:border-[#cbbdb0] hover:bg-[#faf6f0] sm:w-auto sm:text-sm"
+                className="inline-flex min-h-[48px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl border border-[#e7c9d4] bg-[#fff8fa] px-5 py-3 text-base text-[#23191e] transition hover:bg-[#fceef3]"
               >
                 <RotateCcw className="h-4 w-4" />
                 Retake 4 poses
               </button>
-            </div>
 
-            <p className="text-xs leading-relaxed text-[#8a7f76]">
-              On iPhone, you can also press and hold the strip image to Save to
-              Photos. Clicking Retake brings both of you back to the camera
-              preview together.
-            </p>
-          </div>
-        </div>
-      ) : (
-        /* LIVE CAMERA / SHOOTING / ASSEMBLING PHASES */
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
-          {/* Left column: Mirrored 3:4 Portrait Camera Viewfinder */}
-          <div className="mx-auto w-full max-w-[420px]">
-            <div className="relative isolate aspect-[3/4] w-full overflow-hidden rounded-3xl border-2 border-[#e8dfd5] bg-[#1c1917] shadow-inner">
-              {cameraStatus === "error" && cameraError ? (
-                <div className="flex h-full flex-col items-center justify-center p-6 text-center text-white">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-300">
-                    <CameraOff className="h-7 w-7" />
-                  </div>
-                  <h3 className="mt-4 text-lg font-bold">
-                    {cameraError.title}
-                  </h3>
-                  <p className="mt-2 max-w-xs text-xs leading-relaxed text-stone-300">
-                    {cameraError.description}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void startCamera()}
-                    className="mt-5 inline-flex min-h-[44px] touch-manipulation items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-semibold text-[#1c1917] transition hover:bg-stone-100"
-                  >
-                    <RefreshCw className="h-4 w-4" />
-                    Try again
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {/* Live mirrored <video> with iPhone Safari playsInline + muted + CSS filter */}
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="h-full w-full object-cover"
-                    style={{
-                      transform: "scaleX(-1)",
-                      filter: activeFilterDef.cssFilter,
-                      WebkitFilter: activeFilterDef.cssFilter,
-                    }}
-                  />
-
-                  {/* Filter atmospheric tint / vignette overlay (matches canvas output on iOS Safari) */}
-                  {activeFilterDef.previewOverlay && (
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0"
-                      style={{ background: activeFilterDef.previewOverlay }}
-                    />
-                  )}
-
-                  {/* Requesting camera overlay */}
-                  {cameraStatus !== "ready" && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#1c1917]/80 px-6 text-center text-white backdrop-blur-xs">
-                      <Loader2 className="h-7 w-7 animate-spin text-white/90" />
-                      <p className="mt-3 text-sm font-medium">
-                        Starting your camera…
-                      </p>
-                      <p className="mt-1 text-xs text-stone-300">
-                        Approve the browser camera prompt to enter the booth.
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Slot pill & mirror framing hint */}
-                  {cameraStatus === "ready" && (
-                    <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between">
-                      <span className="rounded-full bg-black/50 px-3 py-1 font-mono text-[11px] font-semibold text-white backdrop-blur-xs">
-                        {slot === 1 ? "LEFT HALF · YOU" : "RIGHT HALF · YOU"}
-                      </span>
-                      {phase === "shooting" && currentPose > 0 && (
-                        <span className="rounded-full bg-[#c94a57] px-3 py-1 font-mono text-[11px] font-semibold text-white shadow-sm">
-                          POSE {currentPose}/{STANDARD_TOTAL_POSES}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Synced Countdown Overlay */}
-                  {phase === "shooting" && countdownValue !== null && (
-                    <div
-                      aria-live="assertive"
-                      className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/20"
-                    >
-                      <span className="font-display text-8xl font-bold text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.65)] sm:text-9xl">
-                        {countdownValue}
-                      </span>
-                      {poseMessage && (
-                        <span className="mt-3 rounded-full bg-black/55 px-3.5 py-1 text-xs font-semibold text-white backdrop-blur-xs">
-                          {poseMessage}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Shutter Flash Overlay */}
-                  {isFlashing && (
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-white transition-opacity duration-200"
-                    />
-                  )}
-
-                  {/* Assembling Overlay */}
-                  {phase === "assembling" && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#1c1917]/80 px-6 text-center text-white backdrop-blur-xs">
-                      <Loader2 className="h-8 w-8 animate-spin text-[#f2a3ac]" />
-                      <p className="mt-3 text-sm font-semibold">
-                        {assemblingStatus}
-                      </p>
-                      <p className="mt-1 font-mono text-xs text-stone-300">
-                        You {localUploadedCount}/{STANDARD_TOTAL_POSES} · Partner{" "}
-                        {partnerUploadedCount}/{STANDARD_TOTAL_POSES}
-                      </p>
-                    </div>
-                  )}
-                </>
+              {uploadedToStorage && (
+                <p className="flex items-center justify-center gap-1.5 pt-1 text-xs text-[#7a5d68]">
+                  <Lock className="h-3.5 w-3.5 text-emerald-700" />
+                  Saved privately via signed URLs
+                </p>
               )}
             </div>
+          ) : (
+            <>
+              <div className="space-y-2">
+                {phase === "shooting" ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelShoot}
+                    className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl border border-[#e7c9d4] bg-white px-5 py-3 text-base text-[#23191e] transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800"
+                  >
+                    <X className="h-4 w-4" />
+                    Cancel shoot
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartShoot}
+                    disabled={!canStartShoot}
+                    className="inline-flex min-h-[54px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#d94c70] px-5 py-3.5 text-lg text-white shadow-sm transition hover:bg-[#c23f61] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d94c70] disabled:cursor-not-allowed disabled:bg-[#dfc2cd] disabled:text-[#7c6670]"
+                  >
+                    {phase === "assembling" ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                        Building your strip…
+                      </>
+                    ) : (
+                      <>
+                        <Camera className="h-5 w-5" />
+                        Start 4-pose shoot
+                      </>
+                    )}
+                  </button>
+                )}
 
-            {/* 4-Pose Progress Strip */}
-            <div className="mt-3 grid grid-cols-4 gap-2">
-              {localThumbnails.map((thumb, idx) => (
-                <div
-                  key={idx}
-                  className={`relative aspect-[3/4] overflow-hidden rounded-xl border ${
-                    thumb
-                      ? "border-[#1c1917]/30 bg-[#1c1917]"
-                      : currentPose === idx + 1 && phase === "shooting"
-                        ? "border-[#c94a57] bg-[#fdf1f2]"
-                        : "border-dashed border-[#dfd5c9] bg-[#faf6f0]"
-                  }`}
-                >
-                  {thumb ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={thumb}
-                      alt={`Your pose ${idx + 1}`}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center font-mono text-xs font-semibold text-[#9a8f85]">
-                      0{idx + 1}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Right column: Readiness, Filters, and Shoot Trigger */}
-          <div className="flex flex-col justify-between gap-6">
-            <div className="space-y-6">
-              {/* Camera Readiness Status */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div
-                  className={`flex items-center justify-between rounded-2xl border px-4 py-3 ${
-                    cameraStatus === "ready"
-                      ? "border-emerald-200 bg-emerald-50/60"
-                      : cameraStatus === "error"
-                        ? "border-rose-200 bg-rose-50/70"
-                        : "border-[#e8dfd5] bg-[#faf6f0]"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Camera
-                      className={`h-4 w-4 ${
-                        cameraStatus === "ready"
-                          ? "text-emerald-700"
-                          : cameraStatus === "error"
-                            ? "text-rose-600"
-                            : "text-[#6b625b]"
-                      }`}
-                    />
-                    <div>
-                      <p className="text-xs font-semibold text-[#1c1917]">
-                        Your camera
-                      </p>
-                      <p className="text-[11px] text-[#6b625b]">
-                        {cameraStatus === "ready"
-                          ? "Ready to snap"
-                          : cameraStatus === "error"
-                            ? "Permission needed"
-                            : "Starting…"}
-                      </p>
-                    </div>
-                  </div>
-                  {cameraStatus === "ready" && (
-                    <Check className="h-4 w-4 text-emerald-700" />
-                  )}
-                </div>
-
-                <div
-                  className={`flex items-center justify-between rounded-2xl border px-4 py-3 ${
-                    partnerCameraReady
-                      ? "border-emerald-200 bg-emerald-50/60"
-                      : "border-dashed border-[#dfd5c9] bg-[#fcfaf7]"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Camera
-                      className={`h-4 w-4 ${
-                        partnerCameraReady
-                          ? "text-emerald-700"
-                          : "text-[#9a8f85]"
-                      }`}
-                    />
-                    <div>
-                      <p className="text-xs font-semibold text-[#1c1917]">
-                        Partner&apos;s camera
-                      </p>
-                      <p className="text-[11px] text-[#6b625b]">
-                        {partnerCameraReady
-                          ? "Ready to snap"
-                          : "Waiting for camera…"}
-                      </p>
-                    </div>
-                  </div>
-                  {partnerCameraReady ? (
-                    <Check className="h-4 w-4 text-emerald-700" />
-                  ) : (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#9a8f85]" />
-                  )}
-                </div>
+                {phase === "ready" && !canStartShoot && (
+                  <p className="text-center text-xs text-[#7a5d68]">
+                    {cameraStatus !== "ready"
+                      ? "Enable your camera to unlock the synced shoot."
+                      : !partnerCameraReady
+                        ? "Waiting for your friend to enable their camera…"
+                        : "Waiting for both of you to be connected…"}
+                  </p>
+                )}
               </div>
 
-              {/* Filter Picker */}
-              <div>
+              {/* Synced Filters (apply to BOTH halves!) */}
+              <div className="rounded-2xl border border-[#eed2dc] bg-white/95 p-4 shadow-xs">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#6b625b]">
-                    Choose a filter
+                  <h3 className="font-display text-lg text-[#23191e]">
+                    Filters
                   </h3>
-                  <span className="text-xs text-[#8a7f76]">
-                    Synced for both · Applied to preview &amp; PNG
+                  <span className="text-xs text-[#8a6d78]">
+                    Synced on both halves
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                <div className="mt-2.5 grid grid-cols-3 gap-2">
                   {PHOTO_FILTERS.map((filter) => {
                     const active = selectedFilter === filter.id;
                     return (
@@ -1149,93 +1464,29 @@ export function StandardBooth({
                         onClick={() => handleSelectFilter(filter.id)}
                         disabled={phase !== "ready"}
                         aria-pressed={active}
-                        className={`flex min-h-[72px] touch-manipulation flex-col items-start rounded-2xl border p-3 text-left transition ${
+                        className={`flex min-h-[54px] touch-manipulation flex-col items-center justify-center rounded-xl border p-2 text-center transition ${
                           active
-                            ? "border-[#1c1917] bg-[#faf6f0] shadow-xs"
-                            : "border-[#e8dfd5] bg-white hover:border-[#cbbdb0] hover:bg-[#fcfaf7]"
+                            ? "border-[#d94c70] bg-[#fceef3] shadow-2xs"
+                            : "border-[#eed2dc] bg-white hover:border-[#dbaec0]"
                         } disabled:cursor-not-allowed disabled:opacity-55`}
                       >
-                        <div className="flex w-full items-center justify-between">
-                          <span
-                            aria-hidden="true"
-                            className="h-5 w-5 rounded-full border border-black/10"
-                            style={{ background: filter.swatch }}
-                          />
-                          {active && (
-                            <Check className="h-3.5 w-3.5 text-[#1c1917]" />
-                          )}
-                        </div>
-                        <span className="mt-2 text-sm font-semibold text-[#1c1917]">
+                        <span
+                          aria-hidden="true"
+                          className="h-4 w-4 rounded-full border border-black/10"
+                          style={{ background: filter.swatch }}
+                        />
+                        <span className="mt-1 text-xs text-[#23191e]">
                           {filter.label}
-                        </span>
-                        <span className="text-[11px] leading-tight text-[#6b625b]">
-                          {filter.description}
                         </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
-
-              {/* How it works card */}
-              <div className="rounded-2xl border border-[#ece3d9] bg-[#faf6f0] p-4 text-xs leading-relaxed text-[#6b625b]">
-                <p className="font-semibold text-[#1c1917]">
-                  How Standard mode works
-                </p>
-                <p className="mt-1">
-                  Tap <strong className="text-[#1c1917]">Start 4-pose shoot</strong>{" "}
-                  and both of you get a synced 3-2-1 countdown for 4 poses taken
-                  at the exact same moment. Your halves combine into a vertical
-                  4-frame strip saved privately via signed URLs.
-                </p>
-              </div>
-            </div>
-
-            {/* Primary Capture Action */}
-            <div className="space-y-2.5">
-              {phase === "shooting" ? (
-                <button
-                  type="button"
-                  onClick={handleCancelShoot}
-                  className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl border border-[#e2d7ca] bg-white px-5 py-3.5 text-base font-semibold text-[#1c1917] transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800 sm:text-sm"
-                >
-                  <X className="h-4 w-4" />
-                  Cancel shoot
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleStartShoot}
-                  disabled={!canStartShoot}
-                  className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c94a57] disabled:cursor-not-allowed disabled:bg-[#d5cbc0] disabled:text-[#7c736b] sm:text-sm"
-                >
-                  {phase === "assembling" ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Building your strip…
-                    </>
-                  ) : (
-                    <>
-                      <Camera className="h-4 w-4" />
-                      Start 4-pose shoot
-                    </>
-                  )}
-                </button>
-              )}
-
-              {phase === "ready" && !canStartShoot && (
-                <p className="text-center text-xs text-[#8a7f76]">
-                  {cameraStatus !== "ready"
-                    ? "Enable your camera above to unlock the synced shoot."
-                    : !partnerCameraReady
-                      ? "Waiting for your partner to enable their camera…"
-                      : "Waiting for both of you to be connected…"}
-                </p>
-              )}
-            </div>
-          </div>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 }

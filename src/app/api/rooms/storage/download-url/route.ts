@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     }
 
     const path = buildStripStoragePath(verification.roomId, sessionId);
-    const filename = `webbooth-${verification.code.toLowerCase()}.png`;
+    const filename = `duobooth-together-${verification.code.toLowerCase()}.png`;
     const supabase = getSupabaseServerClient();
 
     const [viewRes, downloadRes] = await Promise.all([

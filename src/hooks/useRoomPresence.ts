@@ -68,20 +68,29 @@ function parsePresenceEntries(
   const byId = new Map<string, PresentParticipant>();
 
   for (const [key, metas] of Object.entries(state)) {
-    const meta = metas[0];
+    if (!Array.isArray(metas) || metas.length === 0) continue;
+    const latestMeta = metas[metas.length - 1];
     const participantId =
-      typeof meta?.participantId === "string" ? meta.participantId : key;
-    const rawSlot = meta?.slot;
+      typeof latestMeta?.participantId === "string"
+        ? latestMeta.participantId
+        : key;
+    const rawSlot = latestMeta?.slot;
     const slot: RoomSlot = rawSlot === 2 ? 2 : 1;
     const joinedAt =
-      typeof meta?.joinedAt === "string"
-        ? meta.joinedAt
+      typeof latestMeta?.joinedAt === "string"
+        ? latestMeta.joinedAt
         : new Date().toISOString();
-    const cameraReady = Boolean(meta?.cameraReady);
-    const musicReadyKey =
-      typeof meta?.musicReadyKey === "string" && meta.musicReadyKey.length > 0
-        ? meta.musicReadyKey
-        : null;
+    // During quick refreshes, Presence may briefly hold both old and new metas;
+    // treat camera as ready if any active meta for this participant reports ready.
+    const cameraReady = metas.some((m) => Boolean(m?.cameraReady));
+    let musicReadyKey: string | null = null;
+    for (let i = metas.length - 1; i >= 0; i--) {
+      const candidate = metas[i]?.musicReadyKey;
+      if (typeof candidate === "string" && candidate.length > 0) {
+        musicReadyKey = candidate;
+        break;
+      }
+    }
 
     if (!byId.has(participantId)) {
       byId.set(participantId, {
@@ -111,6 +120,11 @@ const ROOM_BROADCAST_EVENTS = [
   "music_play_sync",
   "music_pause_sync",
   "music_embed_error",
+  "rtc_ready",
+  "rtc_offer",
+  "rtc_answer",
+  "rtc_ice_candidate",
+  "rtc_restart",
 ] as const;
 
 export function useRoomPresence({
@@ -209,14 +223,14 @@ export function useRoomPresence({
         setPartnerEverJoined(true);
         setLastNotice({
           type: "partner_joined",
-          message: "Your partner connected to the booth!",
+          message: "Your friend connected to the booth!",
           timestamp: Date.now(),
         });
       } else if (!partnerNowPresent && partnerConnectedRef.current) {
         partnerConnectedRef.current = false;
         setLastNotice({
           type: "partner_left",
-          message: "Your partner disconnected from the booth.",
+          message: "Your friend disconnected from the booth.",
           timestamp: Date.now(),
         });
       }

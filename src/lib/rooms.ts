@@ -144,7 +144,7 @@ export function getRoomErrorCopy(code: RoomErrorCode): {
       return {
         title: "Code must be 6 characters",
         description:
-          "Enter all 6 letters and numbers from your partner's booth code.",
+          "Enter all 6 letters and numbers from your friend's booth code.",
       };
     case "INVALID_CODE":
       return {
@@ -156,7 +156,7 @@ export function getRoomErrorCopy(code: RoomErrorCode): {
       return {
         title: "Room has expired",
         description:
-          "Booth codes expire after 24 hours. Ask your partner to generate a fresh code.",
+          "Booth codes expire after 24 hours. Ask your friend to generate a fresh code.",
       };
     case "ROOM_FULL":
       return {

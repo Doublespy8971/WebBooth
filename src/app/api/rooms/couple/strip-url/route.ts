@@ -65,7 +65,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error: "SESSION_MISMATCH",
-          message: "Couple session has changed. Refreshing state…",
+          message: "Take Turns session has changed. Refreshing state…",
         },
         { status: 409 },
       );
@@ -110,7 +110,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const filename = `webbooth-couple-${code.toLowerCase()}.png`;
+    const filename = `duobooth-take-turns-${code.toLowerCase()}.png`;
     const { data: dlData, error: dlError } = await supabase.storage
       .from(PHOTOBOOTH_STORAGE_BUCKET)
       .createSignedUrl(path, SIGNED_STRIP_TTL_SECONDS, {

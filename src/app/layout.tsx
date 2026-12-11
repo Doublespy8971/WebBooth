@@ -1,22 +1,18 @@
 import type { Metadata, Viewport } from "next";
-import {
-  Instrument_Serif,
-  JetBrains_Mono,
-  Plus_Jakarta_Sans,
-} from "next/font/google";
+import { Gochi_Hand, JetBrains_Mono, Patrick_Hand } from "next/font/google";
 import "./globals.css";
 
-const plusJakarta = Plus_Jakarta_Sans({
+const gochiHand = Gochi_Hand({
   subsets: ["latin"],
-  variable: "--font-plus-jakarta",
+  weight: "400",
+  variable: "--font-gochi-hand",
   display: "swap",
 });
 
-const instrumentSerif = Instrument_Serif({
+const patrickHand = Patrick_Hand({
   subsets: ["latin"],
   weight: "400",
-  style: ["normal", "italic"],
-  variable: "--font-instrument-serif",
+  variable: "--font-patrick-hand",
   display: "swap",
 });
 
@@ -30,13 +26,13 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#faf6f0",
+  themeColor: "#fbeaf0",
 };
 
 export const metadata: Metadata = {
-  title: "WebBooth — Couples' Photobooth",
+  title: "Duo Booth — Two-Person Web Photobooth",
   description:
-    "Step into a private 2-person web photobooth. Share a 6-character code, connect in real time, and pick Standard or Couple mode.",
+    "Step into a private 2-person web photobooth with a friend. Share a 6-character code, shoot live in Together mode or play Take Turns, and download your photo strip.",
 };
 
 export default function RootLayout({
@@ -47,9 +43,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${plusJakarta.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable}`}
+      className={`${gochiHand.variable} ${patrickHand.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="font-sans antialiased selection:bg-[#c94a57]/20 selection:text-[#1c1917]">
+      <body className="font-sans antialiased selection:bg-[#e15b7c]/20 selection:text-[#23191e]">
         {children}
       </body>
     </html>

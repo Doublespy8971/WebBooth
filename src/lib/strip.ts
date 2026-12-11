@@ -16,15 +16,15 @@ export const HALF_FRAME_HEIGHT = 640;
 export const COMBINED_FRAME_WIDTH = HALF_FRAME_WIDTH * 2; // 960
 export const COMBINED_FRAME_HEIGHT = HALF_FRAME_HEIGHT; // 640
 export const STRIP_PADDING_X = 60;
-export const STRIP_TOP_PADDING = 88;
+export const STRIP_TOP_PADDING = 92;
 export const STRIP_FRAME_GAP = 32;
-export const STRIP_FOOTER_HEIGHT = 176;
+export const STRIP_FOOTER_HEIGHT = 180;
 export const STRIP_WIDTH = COMBINED_FRAME_WIDTH + STRIP_PADDING_X * 2; // 1080
 export const STRIP_HEIGHT =
   STRIP_TOP_PADDING +
   STANDARD_TOTAL_POSES * COMBINED_FRAME_HEIGHT +
   (STANDARD_TOTAL_POSES - 1) * STRIP_FRAME_GAP +
-  STRIP_FOOTER_HEIGHT; // 2920
+  STRIP_FOOTER_HEIGHT; // 2924
 
 export interface CropRect {
   sx: number;
@@ -164,6 +164,40 @@ export async function captureFilteredFrameBlob(
 }
 
 /**
+ * Resolves the actual `next/font/google` CSS font family names for Gochi Hand
+ * and Patrick Hand and waits for them to load so `<canvas>` text uses the exact
+ * sketchy web fonts in downloaded PNG strips.
+ */
+async function resolveStripFonts(): Promise<{
+  headingFont: string;
+  bodyFont: string;
+}> {
+  const fallbackHeading = '"Gochi Hand", cursive, sans-serif';
+  const fallbackBody = '"Patrick Hand", cursive, sans-serif';
+
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return { headingFont: fallbackHeading, bodyFont: fallbackBody };
+  }
+
+  const styles = window.getComputedStyle(document.documentElement);
+  const headingVar = styles.getPropertyValue("--font-gochi-hand").trim();
+  const bodyVar = styles.getPropertyValue("--font-patrick-hand").trim();
+
+  const headingFont = headingVar ? `${headingVar}, ${fallbackHeading}` : fallbackHeading;
+  const bodyFont = bodyVar ? `${bodyVar}, ${fallbackBody}` : fallbackBody;
+
+  if ("fonts" in document) {
+    await Promise.allSettled([
+      document.fonts.load(`400 60px ${headingFont}`),
+      document.fonts.load(`400 28px ${bodyFont}`),
+      document.fonts.ready,
+    ]);
+  }
+
+  return { headingFont, bodyFont };
+}
+
+/**
  * Loads an image from a signed URL via fetch -> Blob -> objectURL to avoid
  * Safari's cross-origin image cache taint bug on <canvas>.
  */
@@ -207,25 +241,61 @@ async function loadImageFromSignedUrl(
     : new Error("Could not load captured frame.");
 }
 
+export type StripModeLabel = "TOGETHER" | "TAKE TURNS";
+
 export interface ComposeVerticalStripInput {
   slot1Urls: string[];
   slot2Urls: string[];
   roomCode: string;
   filterId: PhotoFilterId;
-  modeLabel?: "STANDARD" | "COUPLE";
+  modeLabel?: StripModeLabel;
   capturedAt?: Date;
 }
 
 /**
+ * Draws a subtle rough deckle paper edge along top and bottom of the white strip canvas.
+ */
+function drawRoughPaperBackground(ctx: CanvasRenderingContext2D): void {
+  // Soft pink outer backdrop behind rough edges
+  ctx.fillStyle = "#FBEAF0";
+  ctx.fillRect(0, 0, STRIP_WIDTH, STRIP_HEIGHT);
+
+  // White paper sheet with organic jagged top & bottom edges
+  ctx.beginPath();
+  const topY = 18;
+  const bottomY = STRIP_HEIGHT - 18;
+  const step = 24;
+
+  ctx.moveTo(14, topY);
+  for (let x = 14; x <= STRIP_WIDTH - 14; x += step) {
+    const jag = ((x / step) % 2 === 0 ? -5 : 4) + Math.sin(x * 0.05) * 2;
+    ctx.lineTo(Math.min(x, STRIP_WIDTH - 14), topY + jag);
+  }
+  ctx.lineTo(STRIP_WIDTH - 14, bottomY);
+  for (let x = STRIP_WIDTH - 14; x >= 14; x -= step) {
+    const jag = ((x / step) % 2 === 0 ? 5 : -4) + Math.cos(x * 0.05) * 2;
+    ctx.lineTo(Math.max(x, 14), bottomY + jag);
+  }
+  ctx.closePath();
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fill();
+  ctx.strokeStyle = "#EAD4DD";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+}
+
+/**
  * Combines 4 pairs of captured halves into a vertical photobooth strip PNG.
- * Each of the 4 frames is split down the middle: left half = Guest 1, right half = Guest 2.
+ * Each of the 4 frames is split down the middle: left half = Person 1, right half = Person 2.
+ * Uses Gochi Hand (headings) and Patrick Hand (body/metadata) drawn directly into the PNG.
  */
 export async function composeVerticalStrip({
   slot1Urls,
   slot2Urls,
   roomCode,
   filterId,
-  modeLabel = "STANDARD",
+  modeLabel = "TOGETHER",
   capturedAt = new Date(),
 }: ComposeVerticalStripInput): Promise<Blob> {
   if (
@@ -235,9 +305,12 @@ export async function composeVerticalStrip({
     throw new Error("Expected 4 frames from each participant.");
   }
 
-  const loaded = await Promise.all([
-    ...slot1Urls.map((url) => loadImageFromSignedUrl(url)),
-    ...slot2Urls.map((url) => loadImageFromSignedUrl(url)),
+  const [{ headingFont, bodyFont }, loaded] = await Promise.all([
+    resolveStripFonts(),
+    Promise.all([
+      ...slot1Urls.map((url) => loadImageFromSignedUrl(url)),
+      ...slot2Urls.map((url) => loadImageFromSignedUrl(url)),
+    ]),
   ]);
 
   try {
@@ -253,24 +326,17 @@ export async function composeVerticalStrip({
       throw new Error("Could not initialize strip canvas.");
     }
 
-    // Archival warm paper strip background
-    ctx.fillStyle = "#FAF6F0";
-    ctx.fillRect(0, 0, STRIP_WIDTH, STRIP_HEIGHT);
+    drawRoughPaperBackground(ctx);
 
-    // Subtle outer hairline frame
-    ctx.strokeStyle = "#E6DDD2";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(18, 18, STRIP_WIDTH - 36, STRIP_HEIGHT - 36);
-
-    // Top strip header
-    ctx.fillStyle = "#7D7268";
-    ctx.font = "600 18px ui-monospace, SFMono-Regular, Menlo, monospace";
+    // Top strip header in Patrick Hand
+    ctx.fillStyle = "#7A5D68";
+    ctx.font = `400 26px ${bodyFont}`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    ctx.fillText(`WEBBOOTH · ${modeLabel}`, STRIP_PADDING_X, 52);
+    ctx.fillText(`DUO BOOTH · ${modeLabel}`, STRIP_PADDING_X, 56);
 
     ctx.textAlign = "right";
-    ctx.fillText(`ROOM ${roomCode.toUpperCase()}`, STRIP_WIDTH - STRIP_PADDING_X, 52);
+    ctx.fillText(`ROOM ${roomCode.toUpperCase()}`, STRIP_WIDTH - STRIP_PADDING_X, 56);
 
     // Draw the 4 split frames
     for (let i = 0; i < STANDARD_TOTAL_POSES; i++) {
@@ -278,16 +344,16 @@ export async function composeVerticalStrip({
       const frameY =
         STRIP_TOP_PADDING + i * (COMBINED_FRAME_HEIGHT + STRIP_FRAME_GAP);
 
-      // Subtle frame backdrop & border
-      ctx.fillStyle = "#1C1917";
+      // Subtle dark frame border
+      ctx.fillStyle = "#23191E";
       ctx.fillRect(
-        frameX - 2,
-        frameY - 2,
-        COMBINED_FRAME_WIDTH + 4,
-        COMBINED_FRAME_HEIGHT + 4,
+        frameX - 3,
+        frameY - 3,
+        COMBINED_FRAME_WIDTH + 6,
+        COMBINED_FRAME_HEIGHT + 6,
       );
 
-      // Left half — Guest 1
+      // Left half — Person 1 (Slot 1)
       ctx.drawImage(
         slot1Images[i],
         0,
@@ -300,7 +366,7 @@ export async function composeVerticalStrip({
         HALF_FRAME_HEIGHT,
       );
 
-      // Right half — Guest 2
+      // Right half — Person 2 (Slot 2)
       ctx.drawImage(
         slot2Images[i],
         0,
@@ -314,7 +380,7 @@ export async function composeVerticalStrip({
       );
 
       // Clean center split hairline between the two halves
-      ctx.fillStyle = "#FAF6F0";
+      ctx.fillStyle = "#FFFFFF";
       ctx.fillRect(
         frameX + HALF_FRAME_WIDTH - 2,
         frameY,
@@ -322,27 +388,27 @@ export async function composeVerticalStrip({
         COMBINED_FRAME_HEIGHT,
       );
 
-      // Tasteful pose stamp in top-left corner of each frame
-      ctx.fillStyle = "rgba(28, 25, 23, 0.45)";
-      ctx.fillRect(frameX + 14, frameY + 14, 44, 28);
-      ctx.fillStyle = "#FAF6F0";
-      ctx.font = "600 15px ui-monospace, SFMono-Regular, Menlo, monospace";
+      // Handwritten pose stamp in top-left corner of each frame
+      ctx.fillStyle = "rgba(35, 25, 30, 0.52)";
+      ctx.fillRect(frameX + 14, frameY + 14, 58, 34);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = `400 24px ${bodyFont}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`0${i + 1}`, frameX + 36, frameY + 28);
+      ctx.fillText(`${i + 1}/4`, frameX + 43, frameY + 32);
     }
 
-    // Footer imprint
+    // Footer imprint in Gochi Hand & Patrick Hand
     const footerTop =
       STRIP_TOP_PADDING +
       STANDARD_TOTAL_POSES * COMBINED_FRAME_HEIGHT +
       (STANDARD_TOTAL_POSES - 1) * STRIP_FRAME_GAP;
 
-    ctx.fillStyle = "#1C1917";
-    ctx.font = "400 52px Georgia, 'Times New Roman', serif";
+    ctx.fillStyle = "#23191E";
+    ctx.font = `400 62px ${headingFont}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("WebBooth", STRIP_WIDTH / 2, footerTop + 68);
+    ctx.fillText("Duo Booth", STRIP_WIDTH / 2, footerTop + 68);
 
     const filterLabel = getPhotoFilter(filterId).label.toUpperCase();
     const formattedDate = capturedAt.toLocaleDateString("en-US", {
@@ -351,12 +417,12 @@ export async function composeVerticalStrip({
       year: "numeric",
     });
 
-    ctx.fillStyle = "#7D7268";
-    ctx.font = "500 18px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillStyle = "#7A5D68";
+    ctx.font = `400 26px ${bodyFont}`;
     ctx.fillText(
       `${formattedDate}  ·  ${filterLabel}  ·  ${roomCode.toUpperCase()}`,
       STRIP_WIDTH / 2,
-      footerTop + 124,
+      footerTop + 128,
     );
 
     return await canvasToPngBlob(canvas);
