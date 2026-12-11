@@ -61,6 +61,7 @@ function classifyCameraError(err: unknown): CameraErrorInfo {
 export interface UseCameraResult {
   videoRef: (node: HTMLVideoElement | null) => void;
   getVideoElement: () => HTMLVideoElement | null;
+  stream: MediaStream | null;
   status: CameraStatus;
   error: CameraErrorInfo | null;
   startCamera: () => Promise<void>;
@@ -74,6 +75,7 @@ export interface UseCameraResult {
 export function useCamera(autoStart = true): UseCameraResult {
   const [status, setStatus] = useState<CameraStatus>("idle");
   const [error, setError] = useState<CameraErrorInfo | null>(null);
+  const [stream, setStream] = useState<MediaStream | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -131,6 +133,7 @@ export function useCamera(autoStart = true): UseCameraResult {
       videoElRef.current.srcObject = null;
     }
     if (mountedRef.current) {
+      setStream(null);
       setStatus("idle");
     }
   }, []);
@@ -217,6 +220,7 @@ export function useCamera(autoStart = true): UseCameraResult {
     }
 
     streamRef.current = stream;
+    setStream(stream);
 
     if (videoElRef.current) {
       await attachStreamToVideo(videoElRef.current, stream);
@@ -258,6 +262,7 @@ export function useCamera(autoStart = true): UseCameraResult {
   return {
     videoRef,
     getVideoElement,
+    stream,
     status,
     error,
     startCamera,

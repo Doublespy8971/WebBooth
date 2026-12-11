@@ -36,7 +36,7 @@ export const PRELOADED_TRACKS: readonly PreloadedTrack[] = [
   {
     id: "sunday-slow-dance",
     title: "Sunday Slow Dance",
-    vibe: "Soft acoustic romance",
+    vibe: "Soft acoustic chill",
     filename: "sunday-slow-dance.mp3",
     src: "/audio/sunday-slow-dance.mp3",
   },

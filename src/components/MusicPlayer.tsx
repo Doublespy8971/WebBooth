@@ -45,6 +45,7 @@ interface MusicPlayerProps {
   /** Compact mode when actively inside Standard or Couple booth while keeping player visible. */
   isInActiveBooth: boolean;
   onSelectionPersisted: (next: RoomMusicSelection | null) => void;
+  onResolvedTitleChange?: (title: string | null) => void;
   onMusicReadyChange: (readyKey: string | null) => Promise<void>;
   sendEvent: (event: string, payload: Record<string, unknown>) => Promise<void>;
   subscribeEvent: (event: string, handler: BroadcastHandler) => () => void;
@@ -59,6 +60,7 @@ export function MusicPlayer({
   partnerMusicReadyKey,
   isInActiveBooth,
   onSelectionPersisted,
+  onResolvedTitleChange,
   onMusicReadyChange,
   sendEvent,
   subscribeEvent,
@@ -581,6 +583,10 @@ export function MusicPlayer({
       ? resolvedYoutubeTitle || selection.title || `YouTube (${selection.trackId})`
       : preloadedTrack?.title || selection?.title || "No song selected";
 
+  useEffect(() => {
+    onResolvedTitleChange?.(selection ? displayTitle : null);
+  }, [selection, displayTitle, onResolvedTitleChange]);
+
   return (
     <section
       aria-labelledby="music-panel-heading"
@@ -905,7 +911,7 @@ export function MusicPlayer({
                     ) : (
                       <span className="h-2 w-2 rounded-full bg-[#cbbdb0]" />
                     )}
-                    Partner: {partnerReady ? "Ready" : "Waiting"}
+                    Friend: {partnerReady ? "Ready" : "Waiting"}
                   </span>
                 </div>
 
@@ -930,7 +936,7 @@ export function MusicPlayer({
                 ) : !partnerReady ? (
                   <div className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs font-semibold text-emerald-900">
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Audio unlocked · Waiting for partner to tap Ready…
+                    Audio unlocked · Waiting for friend to tap Ready…
                   </div>
                 ) : (
                   <div className="grid w-full grid-cols-2 gap-2">

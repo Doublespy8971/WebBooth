@@ -70,7 +70,7 @@ export function mapCoupleRpcError(
         {
           error: "SESSION_MISMATCH",
           message:
-            "This Couple shoot was reset or replaced. Syncing the latest session…",
+            "This Take Turns shoot was reset or replaced. Syncing the latest session…",
         },
         { status: 409 },
       );

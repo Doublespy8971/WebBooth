@@ -102,6 +102,9 @@ export function PhotoboothLobby() {
   const [modeError, setModeError] = useState<string | null>(null);
 
   const [copiedType, setCopiedType] = useState<"code" | "link" | null>(null);
+  const [resolvedSongTitle, setResolvedSongTitle] = useState<string | null>(
+    null,
+  );
   const [expiredNotice, setExpiredNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -438,15 +441,15 @@ export function PhotoboothLobby() {
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#1c1917] text-white shadow-sm">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#23191e] text-white shadow-sm">
             <Camera className="h-5 w-5" />
           </div>
           <div>
-            <span className="block text-base font-bold tracking-tight text-[#1c1917]">
-              WebBooth
+            <span className="font-display block text-xl leading-none tracking-tight text-[#23191e]">
+              Duo Booth
             </span>
-            <span className="block text-xs text-[#6b625b]">
-              Couples&apos; Photobooth
+            <span className="block text-xs text-[#6e5a63]">
+              Two-Person Photobooth
             </span>
           </div>
         </div>
@@ -501,6 +504,7 @@ export function PhotoboothLobby() {
                       selectedMode === "standard" || selectedMode === "couple"
                     }
                     onSelectionPersisted={handleMusicSelectionPersisted}
+                    onResolvedTitleChange={setResolvedSongTitle}
                     onMusicReadyChange={setMusicReadyKey}
                     sendEvent={sendEvent}
                     subscribeEvent={subscribeEvent}
@@ -513,7 +517,11 @@ export function PhotoboothLobby() {
                     participantId={participantId}
                     slot={activeRoom.slot}
                     bothConnected={bothConnected}
+                    channelStatus={channelStatus}
                     partnerCameraReady={partnerCameraReady}
+                    songTitle={
+                      resolvedSongTitle ?? activeRoom.room.music?.title ?? null
+                    }
                     onCameraReadyChange={setCameraReady}
                     sendEvent={sendEvent}
                     subscribeEvent={subscribeEvent}
@@ -555,15 +563,15 @@ export function PhotoboothLobby() {
                   )}
                 </div>
 
-                <h2 className="font-display mt-4 text-3xl text-[#1c1917]">
+                <h2 className="font-display mt-4 text-3xl text-[#23191e]">
                   {partnerStatus === "disconnected"
-                    ? "Your partner disconnected"
-                    : "Waiting for your partner"}
+                    ? "Your friend disconnected"
+                    : "Waiting for your friend"}
                 </h2>
-                <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6b625b]">
+                <p className="mx-auto mt-2 max-w-md text-base leading-relaxed text-[#6e5a63]">
                   {partnerStatus === "disconnected"
-                    ? "Their connection dropped. Once they rejoin with the room code above, the Standard and Couple modes will appear automatically."
-                    : "As soon as both of you are connected in the room, you'll be able to choose between Standard and Couple mode."}
+                    ? "Their connection dropped. Once they rejoin with the room code above, Together and Take Turns modes will appear automatically."
+                    : "As soon as both of you are connected in the room, you'll be able to choose between Together and Take Turns."}
                 </p>
 
                 <div className="mt-6 inline-flex items-center gap-2 rounded-2xl border border-[#e8dfd5] bg-[#faf6f0] px-5 py-3">
@@ -586,9 +594,9 @@ export function PhotoboothLobby() {
                 <span className="italic text-[#c94a57]">shared</span>{" "}
                 photobooth.
               </h1>
-              <p className="mt-3 text-sm leading-relaxed text-[#6b625b] sm:text-lg">
+              <p className="mt-3 text-base leading-relaxed text-[#6e5a63] sm:text-xl">
                 Start a private room with a 6-character code or join your
-                partner&apos;s booth. Once you&apos;re both in, pick your mode.
+                friend&apos;s booth. Once you&apos;re both in, pick your mode.
               </p>
             </div>
 
@@ -615,9 +623,9 @@ export function PhotoboothLobby() {
                   >
                     Share your code
                   </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-[#6b625b]">
+                  <p className="mt-2 text-base leading-snug text-[#6e5a63]">
                     Generate a private 6-character booth code and send it to
-                    your partner. Rooms hold 2 people and expire after 24 hours.
+                    your friend. Rooms hold 2 people and expire after 24 hours.
                   </p>
 
                   {activeRoom ? (
@@ -704,7 +712,7 @@ export function PhotoboothLobby() {
                           </span>
                           <span className="text-xs font-medium text-[#1c1917]">
                             {channelStatus === "connected"
-                              ? "You're connected · Waiting for your partner…"
+                              ? "You're connected · Waiting for your friend…"
                               : channelStatus === "error"
                                 ? "Realtime error — check Supabase keys"
                                 : "Connecting to Realtime presence…"}
@@ -798,8 +806,8 @@ export function PhotoboothLobby() {
                   >
                     Enter your friend&apos;s code
                   </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-[#6b625b]">
-                    Got a 6-character code from your partner? Type or paste it
+                  <p className="mt-2 text-base leading-snug text-[#6e5a63]">
+                    Got a 6-character code from your friend? Type or paste it
                     below to step right into their booth.
                   </p>
 

@@ -111,6 +111,11 @@ const ROOM_BROADCAST_EVENTS = [
   "music_play_sync",
   "music_pause_sync",
   "music_embed_error",
+  "rtc_ready",
+  "rtc_offer",
+  "rtc_answer",
+  "rtc_ice_candidate",
+  "rtc_restart",
 ] as const;
 
 export function useRoomPresence({
@@ -209,14 +214,14 @@ export function useRoomPresence({
         setPartnerEverJoined(true);
         setLastNotice({
           type: "partner_joined",
-          message: "Your partner connected to the booth!",
+          message: "Your friend connected to the booth!",
           timestamp: Date.now(),
         });
       } else if (!partnerNowPresent && partnerConnectedRef.current) {
         partnerConnectedRef.current = false;
         setLastNotice({
           type: "partner_left",
-          message: "Your partner disconnected from the booth.",
+          message: "Your friend disconnected from the booth.",
           timestamp: Date.now(),
         });
       }

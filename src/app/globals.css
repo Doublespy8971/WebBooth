@@ -1,18 +1,18 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
-  --font-display: var(--font-instrument-serif), Georgia, serif;
+  --font-sans: var(--font-patrick-hand), "Patrick Hand", cursive, sans-serif;
+  --font-display: var(--font-gochi-hand), "Gochi Hand", cursive, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
-  --booth-bg: #faf6f0;
+  --booth-bg: #fbeaf0;
   --booth-surface: #ffffff;
-  --booth-border: #e8dfd5;
-  --booth-ink: #1c1917;
-  --booth-muted: #6b625b;
-  --booth-accent: #c94a57;
+  --booth-border: #eed2dc;
+  --booth-ink: #23191e;
+  --booth-muted: #6e5a63;
+  --booth-accent: #d94c70;
 }
 
 html,
@@ -23,13 +23,31 @@ body {
 body {
   background-color: var(--booth-bg);
   color: var(--booth-ink);
+  font-family: var(--font-patrick-hand), "Patrick Hand", cursive, sans-serif;
   background-image:
-    radial-gradient(ellipse 70% 45% at 15% 0%, rgba(201, 74, 87, 0.08), transparent 60%),
-    radial-gradient(ellipse 60% 45% at 88% 12%, rgba(217, 155, 102, 0.1), transparent 60%);
+    radial-gradient(ellipse 75% 50% at 15% 0%, rgba(244, 152, 180, 0.25), transparent 62%),
+    radial-gradient(ellipse 65% 48% at 88% 12%, rgba(255, 206, 222, 0.42), transparent 60%);
   min-height: 100dvh;
   -webkit-tap-highlight-color: transparent;
 }
 
+h1,
+h2,
+h3,
 .font-display {
-  font-family: var(--font-display);
+  font-family: var(--font-gochi-hand), "Gochi Hand", cursive, sans-serif;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
+/* Rough paper deckle edge helper for the vertical white photo strip */
+.rough-paper-strip {
+  position: relative;
+  background-color: #ffffff;
+  filter: drop-shadow(0 18px 28px rgba(105, 42, 65, 0.16));
 }

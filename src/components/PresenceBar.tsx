@@ -204,8 +204,8 @@ export function PresenceBar({
               )}
             </span>
             <div>
-              <p className="text-sm font-semibold text-[#1c1917]">
-                Your partner
+              <p className="text-sm font-semibold text-[#23191e]">
+                Your friend
               </p>
               <p
                 className={`text-xs ${

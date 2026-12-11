@@ -1,6 +1,6 @@
-# WebBooth — Couples' Photobooth
+# Duo Booth — Two-Person Web Photobooth
 
-A private 2-person couples' web photobooth built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, and **Supabase**, deployable directly on **Vercel**.
+A private 2-person web photobooth built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, and **Supabase**, deployable directly on **Vercel**.
 
 ## Features
 - **Home screen with two panels**:
@@ -8,17 +8,13 @@ A private 2-person couples' web photobooth built with **Next.js (App Router)**, 
   - **Enter your friend's code** — validates and joins an existing room with clear handling for **invalid**, **full (2/2)**, and **expired (24h)** codes.
 - **Server-side 2-user room limit & 24h expiration**: Enforced atomically in Postgres using row-level locking (`FOR UPDATE`) and a `UNIQUE (room_id, slot)` constraint (`slot IN (1, 2)`), accessed exclusively through server-only Next.js Route Handlers.
 - **Supabase Realtime Presence**: Real-time connection, disconnection, and camera readiness indicators for both users.
-- **Standard Mode**:
-  - Live mirrored camera preview (`playsInline` + `muted` for iPhone Safari) with explicit camera permission denial recovery.
-  - 6 filters (`None`, `B&W`, `Sepia`, `Warm`, `Cool`, `Vintage`) applied to both preview and saved PNG using a pixel-level canvas pipeline (avoids `ctx.filter`, so it works reliably on iPhone Safari).
-  - Synced 3-2-1 countdown taking 4 poses at the exact same moment for both users.
-  - Combines both users into a vertical 4-frame strip where each frame is split into two halves (Left: Guest 1, Right: Guest 2).
-  - Uploads frames and the final strip to a private Supabase Storage bucket (`photobooth-private`) exclusively via server-issued Signed URLs.
-  - Supports PNG download, mobile Web Share ("Save Image" on iPhone), and synced Retake.
-- **Couple Mode**:
+- **Together Mode**:
+  - Live peer-to-peer WebRTC video (video only, STUN by default + optional TURN via env vars) using Supabase Realtime for signaling so both users see each other in real time inside a centered vertical 4-frame rough-paper strip.
+  - 6 synced filters (`None`, `B&W`, `Sepia`, `Warm`, `Cool`, `Vintage`) applied to both live video halves and baked into the saved PNG via an iPhone-Safari-safe pixel pipeline.
+  - Synced 3-2-1 countdown taking 4 poses at the exact same moment; captured frames freeze in place while full-quality local captures combine into a downloadable PNG strip (using Gochi Hand & Patrick Hand fonts).
+- **Take Turns Mode**:
   - Turn-based 4-pose shoot: for each pose, User A shoots first, then User B (8 turns total), enforced server-side.
-  - Partner's photos remain strictly hidden and unfetchable (never signed or returned by any API) until all 8 shots are recorded in Postgres.
-  - Automatically reveals both halves side by side in a vertical strip PNG with download once all 8 shots are complete.
+  - Your friend's photos remain strictly hidden and unfetchable until all 8 shots are recorded in Postgres, then reveal side by side in a vertical strip PNG with download.
   - Persists session progress, filter, and turns in Postgres so state restores seamlessly after a page refresh.
 
 - **Booth Soundtrack (Pre-Session Music Sync)**:
@@ -41,6 +37,9 @@ cp .env.example .env.local
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Client only | Browser Supabase client for Realtime Presence & Broadcast |
 | `SUPABASE_SECRET_KEY` | Server only (`import "server-only"`) | Next.js Route Handlers for room CRUD, signed URLs, and cleanup |
 | `CRON_SECRET` | Server only | Bearer secret authenticating Vercel Cron requests to `/api/cron/cleanup-expired` |
+| `NEXT_PUBLIC_TURN_URL` *(optional)* | Client | TURN server URL (or comma-separated `turn:...,turns:...`) for WebRTC live video behind strict NATs |
+| `NEXT_PUBLIC_TURN_USERNAME` *(optional)* | Client | Username for the optional TURN server |
+| `NEXT_PUBLIC_TURN_CREDENTIAL` *(optional)* | Client | Credential/password for the optional TURN server |
 
 ## Supabase SQL Setup
 

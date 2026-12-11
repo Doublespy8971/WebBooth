@@ -118,7 +118,7 @@ export function CoupleBooth({
     null,
   );
   const [stripFilename, setStripFilename] = useState(
-    `webbooth-couple-${roomCode.toLowerCase()}.png`,
+    `duobooth-take-turns-${roomCode.toLowerCase()}.png`,
   );
   const [uploadedStripToStorage, setUploadedStripToStorage] = useState(false);
   const [canWebShareFile, setCanWebShareFile] = useState(false);
@@ -308,7 +308,7 @@ export function CoupleBooth({
             slot2Urls: reveal.slot2Urls,
             roomCode,
             filterId,
-            modeLabel: "COUPLE",
+            modeLabel: "TAKE TURNS",
           }),
           COUPLE_REVEAL_TIMEOUT_MS,
           "Revealing your strip took too long. Tap Retry to fetch fresh photo links and try again.",
@@ -322,7 +322,7 @@ export function CoupleBooth({
         setStripBlob(composedBlob);
         setStripPreviewUrl(objectUrl);
 
-        const filename = `webbooth-couple-${roomCode.toLowerCase()}.png`;
+        const filename = `duobooth-take-turns-${roomCode.toLowerCase()}.png`;
         setStripFilename(filename);
 
         try {
@@ -350,7 +350,7 @@ export function CoupleBooth({
         setRevealError(
           err instanceof Error
             ? err.message
-            : "Could not reveal the combined Couple strip. Tap Retry to try again.",
+            : "Could not reveal the combined Take Turns strip. Tap Retry to try again.",
         );
       }
     },
@@ -373,7 +373,7 @@ export function CoupleBooth({
             body: JSON.stringify({ code: roomCode, participantId }),
           }),
           15_000,
-          "Loading Couple session timed out. Tap Retry to reconnect.",
+          "Loading Take Turns session timed out. Tap Retry to reconnect.",
         );
 
         if (!res.ok) {
@@ -381,7 +381,7 @@ export function CoupleBooth({
             message?: string;
           } | null;
           throw new Error(
-            errBody?.message ?? "Could not load Couple mode session.",
+            errBody?.message ?? "Could not load Take Turns session.",
           );
         }
 
@@ -418,7 +418,7 @@ export function CoupleBooth({
         const message =
           err instanceof Error
             ? err.message
-            : "Could not load Couple mode state.";
+            : "Could not load Take Turns state.";
         if (!latestStateRef.current) {
           setInitialLoadError(message);
         } else if (options?.forceRevealRetry) {
@@ -790,7 +790,7 @@ export function CoupleBooth({
     } catch (err) {
       if (mountedRef.current) {
         setBoothError(
-          err instanceof Error ? err.message : "Could not reset Couple mode.",
+          err instanceof Error ? err.message : "Could not reset Take Turns.",
         );
       }
     } finally {
@@ -817,7 +817,7 @@ export function CoupleBooth({
     try {
       const file = new File([stripBlob], stripFilename, { type: "image/png" });
       await navigator.share({
-        title: "WebBooth Couple Strip",
+        title: "Duo Booth — Take Turns Strip",
         files: [file],
       });
     } catch {
@@ -857,11 +857,11 @@ export function CoupleBooth({
           <div>
             <h2
               id="couple-booth-heading"
-              className="font-display text-2xl leading-none text-[#1c1917] sm:text-3xl"
+              className="font-display text-2xl leading-none text-[#23191e] sm:text-3xl"
             >
-              Couple Mode
+              Take Turns
             </h2>
-            <p className="mt-1 text-xs text-[#6b625b]">
+            <p className="mt-1 text-xs text-[#6e5a63]">
               4 poses taking turns · Secret until all 8 photos are taken
             </p>
           </div>
@@ -883,7 +883,7 @@ export function CoupleBooth({
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           <div className="flex-1">
-            <p className="font-semibold">Couple mode notice</p>
+            <p className="font-semibold">Take Turns notice</p>
             <p className="mt-0.5 text-xs text-rose-800">{boothError}</p>
           </div>
           <button
@@ -905,8 +905,8 @@ export function CoupleBooth({
             className="mt-6 flex flex-col items-center justify-center rounded-3xl border border-rose-200 bg-rose-50/70 px-6 py-12 text-center"
           >
             <AlertCircle className="h-8 w-8 text-rose-600" />
-            <h3 className="font-display mt-3 text-2xl text-[#1c1917]">
-              Couldn&apos;t load your Couple session
+            <h3 className="font-display mt-3 text-2xl text-[#23191e]">
+              Couldn&apos;t load your Take Turns session
             </h3>
             <p className="mt-1.5 max-w-md text-sm text-rose-900">
               {initialLoadError}
@@ -925,8 +925,8 @@ export function CoupleBooth({
             <Loader2 className="h-8 w-8 animate-spin text-[#c94a57]" />
             <p className="mt-3 text-sm font-medium text-[#1c1917]">
               {isLoadingState
-                ? "Loading your Couple session…"
-                : "Syncing Couple session…"}
+                ? "Loading your Take Turns session…"
+                : "Syncing Take Turns session…"}
             </p>
           </div>
         )
@@ -980,7 +980,7 @@ export function CoupleBooth({
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={stripPreviewUrl}
-                  alt={`Revealed Couple photobooth strip for room ${roomCode}`}
+                  alt={`Revealed Take Turns photobooth strip for room ${roomCode}`}
                   className="w-full rounded-xl shadow-sm"
                 />
               </div>
@@ -1044,7 +1044,7 @@ export function CoupleBooth({
                     ) : (
                       <RotateCcw className="h-4 w-4" />
                     )}
-                    Take another Couple strip
+                    Take another strip
                   </button>
                 </div>
 
@@ -1092,15 +1092,15 @@ export function CoupleBooth({
                 </p>
                 <p className="text-xs text-[#6b625b]">
                   {isMyTurn
-                    ? `You are ${slotDisplayName(slot)}. Strike your pose — your partner won't see it until all 8 shots are done.`
-                    : `Waiting for your partner (${slotDisplayName(partnerSlot)}) to snap Pose ${session.currentPose}. Their photo stays hidden until 8/8.`}
+                    ? `You are ${slotDisplayName(slot)}. Strike your pose — your friend won't see it until all 8 shots are done.`
+                    : `Waiting for your friend (${slotDisplayName(partnerSlot)}) to snap Pose ${session.currentPose}. Their photo stays hidden until 8/8.`}
                 </p>
               </div>
             </div>
 
-            <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#6b625b] shadow-2xs">
-              <EyeOff className="h-3.5 w-3.5 text-[#c94a57]" />
-              Partner&apos;s shots hidden
+            <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#6e5a63] shadow-2xs">
+              <EyeOff className="h-3.5 w-3.5 text-[#d94c70]" />
+              Friend&apos;s shots hidden
             </span>
           </div>
 
