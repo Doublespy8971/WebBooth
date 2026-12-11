@@ -11,6 +11,10 @@ import {
   type RoomSlot,
 } from "@/lib/rooms";
 import {
+  classifySupabaseError,
+  type SupabaseLikeError,
+} from "@/lib/supabase/diagnostics";
+import {
   getSupabaseServerClient,
   SupabaseConfigError,
 } from "@/lib/supabase/server";
@@ -30,11 +34,48 @@ export function roomErrorJson(
   );
 }
 
+/**
+ * Logs the real Supabase error server-side (without exposing secrets) and
+ * returns a clear, actionable JSON error response.
+ */
+export function handleSupabaseRpcError(
+  context: string,
+  error: SupabaseLikeError,
+): NextResponse<RoomErrorResponse> {
+  const classified = classifySupabaseError(error);
+  console.error(`[WebBooth ${context}] Supabase RPC error`, classified.logPayload);
+  return roomErrorJson(
+    classified.errorCode,
+    classified.httpStatus,
+    classified.userMessage,
+  );
+}
+
 export function handleRouteError(err: unknown): NextResponse<RoomErrorResponse> {
   if (err instanceof SupabaseConfigError) {
     return roomErrorJson("CONFIG_ERROR", 500, err.message);
   }
-  console.error("[WebBooth API error]", err);
+
+  if (err instanceof Error) {
+    const classified = classifySupabaseError({
+      message: err.message,
+      details:
+        err.cause instanceof Error ? err.cause.message : null,
+    });
+    console.error("[WebBooth API unhandled error]", {
+      name: err.name,
+      ...classified.logPayload,
+    });
+    return roomErrorJson(
+      classified.errorCode,
+      classified.httpStatus,
+      classified.userMessage,
+    );
+  }
+
+  console.error("[WebBooth API unhandled non-Error]", {
+    type: typeof err,
+  });
   return roomErrorJson("SERVER_ERROR", 500);
 }
 
@@ -85,10 +126,9 @@ export async function verifyRoomParticipantServer(
   });
 
   if (error) {
-    console.error("[verify_room_participant] RPC error:", error);
     return {
       ok: false,
-      response: roomErrorJson("SERVER_ERROR", 500),
+      response: handleSupabaseRpcError("verify_room_participant", error),
     };
   }
 

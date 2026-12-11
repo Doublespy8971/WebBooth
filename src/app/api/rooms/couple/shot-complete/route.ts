@@ -3,6 +3,7 @@ import { buildCoupleFramePath, COUPLE_TOTAL_POSES } from "@/lib/couple";
 import { isValidUuid } from "@/lib/rooms";
 import {
   handleRouteError,
+  handleSupabaseRpcError,
   roomErrorJson,
   verifyRoomParticipantServer,
 } from "@/lib/supabase/api-helpers";
@@ -65,8 +66,7 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      console.error("[POST /api/rooms/couple/shot-complete] RPC error:", error);
-      return roomErrorJson("SERVER_ERROR", 500);
+      return handleSupabaseRpcError("POST /api/rooms/couple/shot-complete", error);
     }
 
     const result = data as CoupleRpcEnvelope | null;

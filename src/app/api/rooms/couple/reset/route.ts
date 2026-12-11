@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { isPhotoFilterId } from "@/lib/filters";
 import { isValidRoomCode, isValidUuid, normalizeRoomCode } from "@/lib/rooms";
-import { handleRouteError, roomErrorJson } from "@/lib/supabase/api-helpers";
+import {
+  handleRouteError,
+  handleSupabaseRpcError,
+  roomErrorJson,
+} from "@/lib/supabase/api-helpers";
 import {
   buildSanitizedCoupleState,
   mapCoupleRpcError,
@@ -39,8 +43,7 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      console.error("[POST /api/rooms/couple/reset] RPC error:", error);
-      return roomErrorJson("SERVER_ERROR", 500);
+      return handleSupabaseRpcError("POST /api/rooms/couple/reset", error);
     }
 
     const result = data as CoupleRpcEnvelope | null;

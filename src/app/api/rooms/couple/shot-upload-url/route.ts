@@ -7,7 +7,11 @@ import {
   type RoomSlot,
 } from "@/lib/rooms";
 import { PHOTOBOOTH_STORAGE_BUCKET } from "@/lib/strip";
-import { handleRouteError, roomErrorJson } from "@/lib/supabase/api-helpers";
+import {
+  handleRouteError,
+  handleSupabaseRpcError,
+  roomErrorJson,
+} from "@/lib/supabase/api-helpers";
 import {
   mapCoupleRpcError,
   type CoupleRpcEnvelope,
@@ -62,8 +66,7 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      console.error("[POST /api/rooms/couple/shot-upload-url] RPC error:", error);
-      return roomErrorJson("SERVER_ERROR", 500);
+      return handleSupabaseRpcError("POST /api/rooms/couple/shot-upload-url", error);
     }
 
     const result = data as PrepareCoupleShotResult | null;

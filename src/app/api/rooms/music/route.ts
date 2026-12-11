@@ -12,7 +12,11 @@ import {
   normalizeRoomCode,
   type RpcRoomPayload,
 } from "@/lib/rooms";
-import { handleRouteError, roomErrorJson } from "@/lib/supabase/api-helpers";
+import {
+  handleRouteError,
+  handleSupabaseRpcError,
+  roomErrorJson,
+} from "@/lib/supabase/api-helpers";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -109,8 +113,7 @@ export async function PATCH(request: Request) {
     });
 
     if (error) {
-      console.error("[PATCH /api/rooms/music] RPC error:", error);
-      return roomErrorJson("SERVER_ERROR", 500);
+      return handleSupabaseRpcError("PATCH /api/rooms/music", error);
     }
 
     const result = data as SetRoomMusicRpcResult | null;

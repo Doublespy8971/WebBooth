@@ -7,7 +7,11 @@ import {
   type RoomSlot,
   type RpcRoomPayload,
 } from "@/lib/rooms";
-import { handleRouteError, roomErrorJson } from "@/lib/supabase/api-helpers";
+import {
+  handleRouteError,
+  handleSupabaseRpcError,
+  roomErrorJson,
+} from "@/lib/supabase/api-helpers";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -49,8 +53,7 @@ export async function POST(request: Request) {
       });
 
       if (error) {
-        console.error("[POST /api/rooms] RPC error:", error);
-        return roomErrorJson("SERVER_ERROR", 500);
+        return handleSupabaseRpcError("POST /api/rooms", error);
       }
 
       const result = data as CreateRoomRpcResult | null;
@@ -68,6 +71,11 @@ export async function POST(request: Request) {
         return NextResponse.json(payload, { status: 201 });
       }
 
+      console.error("[POST /api/rooms] Unexpected RPC payload", {
+        status: result?.status ?? null,
+        hasRoom: Boolean(result?.room),
+        hasSlot: Boolean(result?.slot),
+      });
       return roomErrorJson("SERVER_ERROR", 500);
     }
 
