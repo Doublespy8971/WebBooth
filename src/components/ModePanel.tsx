@@ -141,7 +141,8 @@ export function ModePanel({
 
           <h3 className="mt-5 text-xl font-bold text-[#1c1917]">Couple</h3>
           <p className="mt-1.5 text-sm leading-relaxed text-[#6b625b]">
-            Interactive couples&apos; poses and themed layouts built for two.
+            Take turns across 4 poses (User A, then User B). Partner photos stay
+            hidden until all 8 shots are taken, then reveal side by side.
           </p>
         </button>
       </div>
@@ -152,18 +153,6 @@ export function ModePanel({
           className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
         >
           {errorMessage}
-        </div>
-      )}
-
-      {selectedMode === "couple" && (
-        <div className="mt-5 flex flex-col items-start justify-between gap-2 rounded-2xl border border-[#e8dfd5] bg-[#faf6f0] px-4 py-3.5 sm:flex-row sm:items-center">
-          <p className="text-sm text-[#1c1917]">
-            <span className="font-semibold">Couple</span> mode selected and
-            synced with your partner.
-          </p>
-          <span className="text-xs font-medium text-[#6b625b]">
-            Couple mode unlocks next — choose Standard to shoot now
-          </span>
         </div>
       )}
     </section>

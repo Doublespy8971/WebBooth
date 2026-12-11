@@ -84,7 +84,7 @@ function parsePresenceEntries(
   return Array.from(byId.values()).sort((a, b) => a.slot - b.slot);
 }
 
-const STANDARD_BROADCAST_EVENTS = [
+const ROOM_BROADCAST_EVENTS = [
   "standard_filter",
   "standard_shoot_start",
   "standard_pose_countdown",
@@ -92,6 +92,8 @@ const STANDARD_BROADCAST_EVENTS = [
   "standard_strip_ready",
   "standard_retake",
   "standard_shoot_cancel",
+  "couple_state_changed",
+  "couple_strip_ready",
 ] as const;
 
 export function useRoomPresence({
@@ -213,7 +215,7 @@ export function useRoomPresence({
         }
       });
 
-    for (const eventName of STANDARD_BROADCAST_EVENTS) {
+    for (const eventName of ROOM_BROADCAST_EVENTS) {
       channel.on("broadcast", { event: eventName }, ({ payload }) => {
         if (cancelled) return;
         const handlers = listenersRef.current.get(eventName);

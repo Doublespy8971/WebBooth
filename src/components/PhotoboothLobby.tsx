@@ -16,6 +16,7 @@ import {
   Users,
   WifiOff,
 } from "lucide-react";
+import { CoupleBooth } from "@/components/CoupleBooth";
 import { ModePanel } from "@/components/ModePanel";
 import { PresenceBar } from "@/components/PresenceBar";
 import { StandardBooth } from "@/components/StandardBooth";
@@ -473,6 +474,16 @@ export function PhotoboothLobby() {
                   slot={activeRoom.slot}
                   bothConnected={bothConnected}
                   partnerCameraReady={partnerCameraReady}
+                  onCameraReadyChange={setCameraReady}
+                  sendEvent={sendEvent}
+                  subscribeEvent={subscribeEvent}
+                  onBackToModes={() => void handleSelectMode(null)}
+                />
+              ) : selectedMode === "couple" && participantId ? (
+                <CoupleBooth
+                  roomCode={activeRoom.room.code}
+                  participantId={participantId}
+                  slot={activeRoom.slot}
                   onCameraReadyChange={setCameraReady}
                   sendEvent={sendEvent}
                   subscribeEvent={subscribeEvent}

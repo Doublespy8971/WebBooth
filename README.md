@@ -15,6 +15,11 @@ A private 2-person couples' web photobooth built with **Next.js (App Router)**, 
   - Combines both users into a vertical 4-frame strip where each frame is split into two halves (Left: Guest 1, Right: Guest 2).
   - Uploads frames and the final strip to a private Supabase Storage bucket (`photobooth-private`) exclusively via server-issued Signed URLs.
   - Supports PNG download, mobile Web Share ("Save Image" on iPhone), and synced Retake.
+- **Couple Mode**:
+  - Turn-based 4-pose shoot: for each pose, User A shoots first, then User B (8 turns total), enforced server-side.
+  - Partner's photos remain strictly hidden and unfetchable (never signed or returned by any API) until all 8 shots are recorded in Postgres.
+  - Automatically reveals both halves side by side in a vertical strip PNG with download once all 8 shots are complete.
+  - Persists session progress, filter, and turns in Postgres so state restores seamlessly after a page refresh.
 
 ## Environment Variables
 

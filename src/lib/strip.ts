@@ -212,6 +212,7 @@ export interface ComposeVerticalStripInput {
   slot2Urls: string[];
   roomCode: string;
   filterId: PhotoFilterId;
+  modeLabel?: "STANDARD" | "COUPLE";
   capturedAt?: Date;
 }
 
@@ -224,6 +225,7 @@ export async function composeVerticalStrip({
   slot2Urls,
   roomCode,
   filterId,
+  modeLabel = "STANDARD",
   capturedAt = new Date(),
 }: ComposeVerticalStripInput): Promise<Blob> {
   if (
@@ -265,7 +267,7 @@ export async function composeVerticalStrip({
     ctx.font = "600 18px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    ctx.fillText("WEBBOOTH · STANDARD", STRIP_PADDING_X, 52);
+    ctx.fillText(`WEBBOOTH · ${modeLabel}`, STRIP_PADDING_X, 52);
 
     ctx.textAlign = "right";
     ctx.fillText(`ROOM ${roomCode.toUpperCase()}`, STRIP_WIDTH - STRIP_PADDING_X, 52);
