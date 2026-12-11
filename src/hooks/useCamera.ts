@@ -166,7 +166,8 @@ export function useCamera(autoStart = true): UseCameraResult {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          facingMode: "user",
+          facingMode: { ideal: "user" },
+          aspectRatio: { ideal: 3 / 4 },
           width: { ideal: 960 },
           height: { ideal: 1280 },
         },
@@ -178,19 +179,26 @@ export function useCamera(autoStart = true): UseCameraResult {
           ? String((firstErr as { name?: unknown }).name)
           : "";
 
-      // Fall back to basic video constraint if ideal resolution/facingMode is rejected
+      // Fall back to simpler front-camera / generic constraint if ideal portrait constraints are rejected
       if (errName === "OverconstrainedError" || errName === "ConstraintNotSatisfiedError") {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
+            video: { facingMode: "user" },
             audio: false,
           });
-        } catch (fallbackErr) {
-          if (mountedRef.current) {
-            setError(classifyCameraError(fallbackErr));
-            setStatus("error");
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
+          } catch (fallbackErr) {
+            if (mountedRef.current) {
+              setError(classifyCameraError(fallbackErr));
+              setStatus("error");
+            }
+            return;
           }
-          return;
         }
       } else {
         if (mountedRef.current) {

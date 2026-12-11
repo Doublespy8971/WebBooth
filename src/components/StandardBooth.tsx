@@ -732,8 +732,10 @@ export function StandardBooth({
 
   const handleDownloadPng = () => {
     if (!stripPreviewUrl && !signedDownloadUrl) return;
+    // Prefer the direct blob URL for instant offline-safe download; fall back to signed download URL.
+    const href = stripPreviewUrl ?? signedDownloadUrl ?? "";
     const link = document.createElement("a");
-    link.href = stripPreviewUrl ?? signedDownloadUrl ?? "";
+    link.href = href;
     link.download = stripFilename;
     link.rel = "noopener";
     document.body.appendChild(link);
@@ -764,16 +766,16 @@ export function StandardBooth({
   return (
     <section
       aria-labelledby="standard-booth-heading"
-      className="rounded-3xl border border-[#e8dfd5] bg-white p-5 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.18)] sm:p-8"
+      className="rounded-3xl border border-[#e8dfd5] bg-white p-4 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.18)] sm:p-8"
     >
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f0e9e0] pb-4">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={onBackToModes}
             disabled={phase === "shooting" || phase === "assembling"}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#e8dfd5] bg-[#faf6f0] px-3 py-1.5 text-xs font-semibold text-[#1c1917] transition hover:border-[#d4c7b9] hover:bg-[#f2ebe2] disabled:opacity-40"
+            className="inline-flex min-h-[44px] touch-manipulation items-center gap-1.5 rounded-xl border border-[#e8dfd5] bg-[#faf6f0] px-3.5 py-2 text-xs font-semibold text-[#1c1917] transition hover:border-[#d4c7b9] hover:bg-[#f2ebe2] disabled:opacity-40 sm:min-h-[38px]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Change mode
@@ -787,13 +789,12 @@ export function StandardBooth({
               Standard Mode
             </h2>
             <p className="mt-1 text-xs text-[#6b625b]">
-              4 synced poses · Split-frame vertical strip (Left: Guest 1, Right:
-              Guest 2)
+              4 synced poses · Split-frame vertical strip
             </p>
           </div>
         </div>
 
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#faf6f0] px-3 py-1 text-xs font-semibold text-[#1c1917]">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#faf6f0] px-3 py-1.5 text-xs font-semibold text-[#1c1917]">
           <Sparkles className="h-3.5 w-3.5 text-[#c94a57]" />
           Filter: {activeFilterDef.label}
         </span>
@@ -803,7 +804,7 @@ export function StandardBooth({
       {boothError && (
         <div
           role="alert"
-          className="mt-5 flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+          className="mt-4 flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           <div className="flex-1">
@@ -814,7 +815,7 @@ export function StandardBooth({
             type="button"
             onClick={() => setBoothError(null)}
             aria-label="Dismiss error"
-            className="rounded-lg p-1 text-rose-700 hover:bg-rose-100"
+            className="flex min-h-[44px] min-w-[44px] -m-2 touch-manipulation items-center justify-center rounded-xl text-rose-700 hover:bg-rose-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -867,7 +868,7 @@ export function StandardBooth({
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1c1917] px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#332e2b]"
+                className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#1c1917] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#332e2b] sm:w-auto sm:text-sm"
               >
                 <Download className="h-4 w-4" />
                 Download PNG
@@ -877,7 +878,7 @@ export function StandardBooth({
                 <button
                   type="button"
                   onClick={handleShareStrip}
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#b53e4b]"
+                  className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] sm:w-auto sm:text-sm"
                 >
                   <Share className="h-4 w-4" />
                   Save / Share Photo
@@ -887,25 +888,26 @@ export function StandardBooth({
               <button
                 type="button"
                 onClick={handleRetake}
-                className="inline-flex items-center justify-center gap-2 rounded-2xl border border-[#e2d7ca] bg-white px-5 py-3.5 text-sm font-semibold text-[#1c1917] transition hover:border-[#cbbdb0] hover:bg-[#faf6f0]"
+                className="inline-flex min-h-[50px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl border border-[#e2d7ca] bg-white px-5 py-3.5 text-base font-semibold text-[#1c1917] transition hover:border-[#cbbdb0] hover:bg-[#faf6f0] sm:w-auto sm:text-sm"
               >
                 <RotateCcw className="h-4 w-4" />
                 Retake 4 poses
               </button>
             </div>
 
-            <p className="text-xs text-[#8a7f76]">
-              Clicking Retake brings both of you back to the camera preview
-              together.
+            <p className="text-xs leading-relaxed text-[#8a7f76]">
+              On iPhone, you can also press and hold the strip image to Save to
+              Photos. Clicking Retake brings both of you back to the camera
+              preview together.
             </p>
           </div>
         </div>
       ) : (
         /* LIVE CAMERA / SHOOTING / ASSEMBLING PHASES */
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
-          {/* Left column: Mirrored 3:4 Camera Viewfinder */}
+          {/* Left column: Mirrored 3:4 Portrait Camera Viewfinder */}
           <div className="mx-auto w-full max-w-[420px]">
-            <div className="relative aspect-[3/4] w-full overflow-hidden rounded-3xl border-2 border-[#e8dfd5] bg-[#1c1917] shadow-inner">
+            <div className="relative isolate aspect-[3/4] w-full overflow-hidden rounded-3xl border-2 border-[#e8dfd5] bg-[#1c1917] shadow-inner">
               {cameraStatus === "error" && cameraError ? (
                 <div className="flex h-full flex-col items-center justify-center p-6 text-center text-white">
                   <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-300">
@@ -920,9 +922,9 @@ export function StandardBooth({
                   <button
                     type="button"
                     onClick={() => void startCamera()}
-                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-[#1c1917] transition hover:bg-stone-100"
+                    className="mt-5 inline-flex min-h-[44px] touch-manipulation items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-semibold text-[#1c1917] transition hover:bg-stone-100"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw className="h-4 w-4" />
                     Try again
                   </button>
                 </div>
@@ -1137,7 +1139,7 @@ export function StandardBooth({
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-3">
+                <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                   {PHOTO_FILTERS.map((filter) => {
                     const active = selectedFilter === filter.id;
                     return (
@@ -1147,7 +1149,7 @@ export function StandardBooth({
                         onClick={() => handleSelectFilter(filter.id)}
                         disabled={phase !== "ready"}
                         aria-pressed={active}
-                        className={`flex flex-col items-start rounded-2xl border p-3 text-left transition ${
+                        className={`flex min-h-[72px] touch-manipulation flex-col items-start rounded-2xl border p-3 text-left transition ${
                           active
                             ? "border-[#1c1917] bg-[#faf6f0] shadow-xs"
                             : "border-[#e8dfd5] bg-white hover:border-[#cbbdb0] hover:bg-[#fcfaf7]"
@@ -1195,7 +1197,7 @@ export function StandardBooth({
                 <button
                   type="button"
                   onClick={handleCancelShoot}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-[#e2d7ca] bg-white px-5 py-3.5 text-sm font-semibold text-[#1c1917] transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800"
+                  className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl border border-[#e2d7ca] bg-white px-5 py-3.5 text-base font-semibold text-[#1c1917] transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800 sm:text-sm"
                 >
                   <X className="h-4 w-4" />
                   Cancel shoot
@@ -1205,7 +1207,7 @@ export function StandardBooth({
                   type="button"
                   onClick={handleStartShoot}
                   disabled={!canStartShoot}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c94a57] disabled:cursor-not-allowed disabled:bg-[#d5cbc0] disabled:text-[#7c736b]"
+                  className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c94a57] disabled:cursor-not-allowed disabled:bg-[#d5cbc0] disabled:text-[#7c736b] sm:text-sm"
                 >
                   {phase === "assembling" ? (
                     <>

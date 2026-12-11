@@ -15,13 +15,19 @@
   --booth-accent: #c94a57;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
 body {
   background-color: var(--booth-bg);
   color: var(--booth-ink);
   background-image:
     radial-gradient(ellipse 70% 45% at 15% 0%, rgba(201, 74, 87, 0.08), transparent 60%),
     radial-gradient(ellipse 60% 45% at 88% 12%, rgba(217, 155, 102, 0.1), transparent 60%);
-  min-height: 100vh;
+  min-height: 100dvh;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .font-display {

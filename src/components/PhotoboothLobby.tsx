@@ -412,11 +412,11 @@ export function PhotoboothLobby() {
   );
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-4 py-6 sm:px-6 sm:py-10">
+    <div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col px-3.5 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-10">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#1c1917] text-white shadow-sm">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#1c1917] text-white shadow-sm">
             <Camera className="h-5 w-5" />
           </div>
           <div>
@@ -429,9 +429,9 @@ export function PhotoboothLobby() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 rounded-full border border-[#e8dfd5] bg-white/80 px-3.5 py-1.5 text-xs font-medium text-[#6b625b] backdrop-blur-xs">
-          <Users className="h-3.5 w-3.5 text-[#c94a57]" />
-          <span>2-person private rooms</span>
+        <div className="flex items-center gap-1.5 rounded-full border border-[#e8dfd5] bg-white/80 px-3 py-1.5 text-[11px] font-medium text-[#6b625b] backdrop-blur-xs sm:gap-2 sm:px-3.5 sm:text-xs">
+          <Users className="h-3.5 w-3.5 shrink-0 text-[#c94a57]" />
+          <span>2-person rooms</span>
           <span aria-hidden="true" className="text-[#d6cbc0]">
             ·
           </span>
@@ -440,7 +440,7 @@ export function PhotoboothLobby() {
       </header>
 
       {/* Main Content */}
-      <main className="my-auto py-8 sm:py-12">
+      <main className="my-auto py-6 sm:py-12">
         {expiredNotice && (
           <div
             role="alert"
@@ -528,23 +528,23 @@ export function PhotoboothLobby() {
           <>
             {/* Hero copy */}
             <div className="mx-auto max-w-2xl text-center">
-              <h1 className="font-display text-4xl tracking-tight text-[#1c1917] sm:text-6xl">
+              <h1 className="font-display text-[2.25rem] leading-[1.08] tracking-tight text-[#1c1917] sm:text-6xl">
                 Step inside your{" "}
                 <span className="italic text-[#c94a57]">shared</span>{" "}
                 photobooth.
               </h1>
-              <p className="mt-3 text-base text-[#6b625b] sm:text-lg">
+              <p className="mt-3 text-sm leading-relaxed text-[#6b625b] sm:text-lg">
                 Start a private room with a 6-character code or join your
                 partner&apos;s booth. Once you&apos;re both in, pick your mode.
               </p>
             </div>
 
             {/* Two Home Screen Panels */}
-            <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div className="mt-7 grid grid-cols-1 gap-5 sm:mt-10 sm:gap-6 md:grid-cols-2">
               {/* Panel 1: Share your code */}
               <section
                 aria-labelledby="share-panel-title"
-                className="flex flex-col justify-between rounded-3xl border border-[#e8dfd5] bg-white p-6 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.16)] sm:p-8"
+                className="flex flex-col justify-between rounded-3xl border border-[#e8dfd5] bg-white p-5 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.16)] sm:p-8"
               >
                 <div>
                   <div className="flex items-center justify-between">
@@ -583,12 +583,12 @@ export function PhotoboothLobby() {
 
                         <div
                           aria-label={`Room code ${activeRoom.room.code}`}
-                          className="mt-3 grid grid-cols-6 gap-2"
+                          className="mt-3 grid grid-cols-6 gap-1.5 sm:gap-2"
                         >
                           {activeRoom.room.code.split("").map((char, idx) => (
                             <span
                               key={`${char}-${idx}`}
-                              className="flex h-13 items-center justify-center rounded-xl border border-[#e2d7ca] bg-white font-mono text-2xl font-bold text-[#1c1917] shadow-2xs"
+                              className="flex h-12 items-center justify-center rounded-xl border border-[#e2d7ca] bg-white font-mono text-xl font-bold text-[#1c1917] shadow-2xs sm:h-14 sm:text-2xl"
                             >
                               {char}
                             </span>
@@ -599,7 +599,7 @@ export function PhotoboothLobby() {
                           <button
                             type="button"
                             onClick={() => copyInline("code")}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e2d7ca] bg-white px-3 py-2 text-xs font-semibold text-[#1c1917] transition hover:bg-[#f7f1e9]"
+                            className="inline-flex min-h-[44px] touch-manipulation items-center justify-center gap-1.5 rounded-xl border border-[#e2d7ca] bg-white px-3 py-2 text-xs font-semibold text-[#1c1917] transition hover:bg-[#f7f1e9]"
                           >
                             {copiedType === "code" ? (
                               <>
@@ -617,7 +617,7 @@ export function PhotoboothLobby() {
                           <button
                             type="button"
                             onClick={() => copyInline("link")}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e2d7ca] bg-white px-3 py-2 text-xs font-semibold text-[#1c1917] transition hover:bg-[#f7f1e9]"
+                            className="inline-flex min-h-[44px] touch-manipulation items-center justify-center gap-1.5 rounded-xl border border-[#e2d7ca] bg-white px-3 py-2 text-xs font-semibold text-[#1c1917] transition hover:bg-[#f7f1e9]"
                           >
                             {copiedType === "link" ? (
                               <>
@@ -637,7 +637,7 @@ export function PhotoboothLobby() {
                       {/* Inline live presence pill */}
                       <div className="flex items-center justify-between rounded-2xl border border-[#ece3d9] bg-[#fcfaf7] px-4 py-3">
                         <div className="flex items-center gap-2.5">
-                          <span className="relative flex h-2.5 w-2.5">
+                          <span className="relative flex h-2.5 w-2.5 shrink-0">
                             {channelStatus === "connected" ? (
                               <>
                                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -657,7 +657,7 @@ export function PhotoboothLobby() {
                                 : "Connecting to Realtime presence…"}
                           </span>
                         </div>
-                        <span className="font-mono text-xs font-semibold text-[#6b625b]">
+                        <span className="ml-2 shrink-0 font-mono text-xs font-semibold text-[#6b625b]">
                           {presentCount}/2
                         </span>
                       </div>
@@ -667,7 +667,7 @@ export function PhotoboothLobby() {
                           type="button"
                           onClick={handleGenerateCode}
                           disabled={isCreating}
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6b625b] transition hover:text-[#1c1917] disabled:opacity-50"
+                          className="inline-flex min-h-[44px] touch-manipulation items-center gap-1.5 rounded-xl px-2 text-xs font-semibold text-[#6b625b] transition hover:bg-[#faf6f0] hover:text-[#1c1917] disabled:opacity-50"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                           Generate new code
@@ -676,7 +676,7 @@ export function PhotoboothLobby() {
                           type="button"
                           onClick={handleLeaveRoom}
                           disabled={isLeaving}
-                          className="text-xs font-medium text-[#c94a57] transition hover:underline disabled:opacity-50"
+                          className="inline-flex min-h-[44px] touch-manipulation items-center rounded-xl px-2 text-xs font-semibold text-[#c94a57] transition hover:bg-[#fdf1f2] disabled:opacity-50"
                         >
                           {isLeaving ? "Closing…" : "Leave room"}
                         </button>
@@ -701,12 +701,12 @@ export function PhotoboothLobby() {
                 </div>
 
                 {!activeRoom && (
-                  <div className="mt-8">
+                  <div className="mt-6 sm:mt-8">
                     <button
                       type="button"
                       onClick={handleGenerateCode}
                       disabled={isCreating}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c94a57] disabled:cursor-wait disabled:opacity-60"
+                      className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#c94a57] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#b53e4b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c94a57] disabled:cursor-wait disabled:opacity-60 sm:text-sm"
                     >
                       {isCreating ? (
                         <>
@@ -727,7 +727,7 @@ export function PhotoboothLobby() {
               {/* Panel 2: Enter your friend's code */}
               <section
                 aria-labelledby="join-panel-title"
-                className="flex flex-col justify-between rounded-3xl border border-[#e8dfd5] bg-white p-6 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.16)] sm:p-8"
+                className="flex flex-col justify-between rounded-3xl border border-[#e8dfd5] bg-white p-5 shadow-[0_18px_48px_-22px_rgba(28,25,23,0.16)] sm:p-8"
               >
                 <div>
                   <div className="flex items-center justify-between">
@@ -790,7 +790,7 @@ export function PhotoboothLobby() {
                         aria-describedby={
                           joinError ? "join-code-error" : "join-code-hint"
                         }
-                        className={`mt-2 w-full rounded-2xl border bg-[#faf6f0] px-4 py-3.5 text-center font-mono text-2xl font-bold uppercase tracking-[0.35em] text-[#1c1917] placeholder:tracking-[0.25em] placeholder:text-[#c7bbb0] focus:bg-white focus:outline-none focus:ring-2 ${
+                        className={`mt-2 min-h-[54px] w-full rounded-2xl border bg-[#faf6f0] px-3 py-3 text-center font-mono text-xl font-bold uppercase tracking-[0.26em] text-[#1c1917] placeholder:tracking-[0.2em] placeholder:text-[#c7bbb0] focus:bg-white focus:outline-none focus:ring-2 sm:px-4 sm:py-3.5 sm:text-2xl sm:tracking-[0.35em] ${
                           joinError
                             ? "border-rose-300 focus:border-rose-400 focus:ring-rose-200"
                             : "border-[#e2d7ca] focus:border-[#1c1917] focus:ring-[#1c1917]/10"
@@ -833,12 +833,12 @@ export function PhotoboothLobby() {
                   </form>
                 </div>
 
-                <div className="mt-8">
+                <div className="mt-6 sm:mt-8">
                   <button
                     type="submit"
                     form="join-room-form"
                     disabled={isJoining || joinCode.length < ROOM_CODE_LENGTH}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#1c1917] px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#332e2b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1917] disabled:cursor-not-allowed disabled:bg-[#d5cbc0] disabled:text-[#7c736b]"
+                    className="inline-flex min-h-[52px] w-full touch-manipulation items-center justify-center gap-2 rounded-2xl bg-[#1c1917] px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-[#332e2b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1917] disabled:cursor-not-allowed disabled:bg-[#d5cbc0] disabled:text-[#7c736b] sm:text-sm"
                   >
                     {isJoining ? (
                       <>
