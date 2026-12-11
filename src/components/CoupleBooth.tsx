@@ -19,10 +19,18 @@ import {
   X,
 } from "lucide-react";
 import { useCamera } from "@/hooks/useCamera";
-import type { BroadcastHandler } from "@/hooks/useRoomPresence";
+import type {
+  BroadcastHandler,
+  ChannelStatus,
+} from "@/hooks/useRoomPresence";
 import {
+  COUPLE_POLL_INTERVAL_MS,
+  COUPLE_REVEAL_TIMEOUT_MS,
   COUPLE_TOTAL_POSES,
   COUPLE_TOTAL_SHOTS,
+  shouldPollCoupleState,
+  withTimeout,
+  type CoupleRevealUrls,
   type CoupleStateResponse,
 } from "@/lib/couple";
 import {
@@ -38,6 +46,7 @@ interface CoupleBoothProps {
   roomCode: string;
   participantId: string;
   slot: RoomSlot;
+  channelStatus: ChannelStatus;
   onCameraReadyChange: (ready: boolean) => Promise<void>;
   sendEvent: (event: string, payload: Record<string, unknown>) => Promise<void>;
   subscribeEvent: (event: string, handler: BroadcastHandler) => () => void;
@@ -74,6 +83,7 @@ export function CoupleBooth({
   roomCode,
   participantId,
   slot,
+  channelStatus,
   onCameraReadyChange,
   sendEvent,
   subscribeEvent,
@@ -91,6 +101,7 @@ export function CoupleBooth({
     null,
   );
   const [isLoadingState, setIsLoadingState] = useState(true);
+  const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
   const [isUpdatingFilter, setIsUpdatingFilter] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
 
@@ -100,6 +111,7 @@ export function CoupleBooth({
   const [captureStage, setCaptureStage] = useState<string | null>(null);
 
   const [isBuildingStrip, setIsBuildingStrip] = useState(false);
+  const [revealError, setRevealError] = useState<string | null>(null);
   const [stripPreviewUrl, setStripPreviewUrl] = useState<string | null>(null);
   const [stripBlob, setStripBlob] = useState<Blob | null>(null);
   const [signedDownloadUrl, setSignedDownloadUrl] = useState<string | null>(
@@ -116,9 +128,20 @@ export function CoupleBooth({
   const rafRef = useRef<number | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const stripUrlRef = useRef<string | null>(null);
-  const builtSessionIdRef = useRef<string | null>(null);
+
+  // Tracks which session has an active or completed strip build without tying
+  // cancellation to `coupleState` object-reference changes.
+  const revealSessionIdRef = useRef<string | null>(null);
+  const buildRunIdRef = useRef<number>(0);
   const stripReadyResolverRef = useRef<(() => void) | null>(null);
+  const latestStateRef = useRef<CoupleStateResponse | null>(null);
+  const fetchInFlightRef = useRef<boolean>(false);
+  const prevChannelStatusRef = useRef<ChannelStatus>(channelStatus);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    latestStateRef.current = coupleState;
+  }, [coupleState]);
 
   const revokeStripUrl = useCallback(() => {
     if (stripUrlRef.current) {
@@ -138,10 +161,25 @@ export function CoupleBooth({
     }
   }, []);
 
+  const clearStripArtifacts = useCallback(() => {
+    buildRunIdRef.current += 1;
+    revealSessionIdRef.current = null;
+    stripReadyResolverRef.current?.();
+    stripReadyResolverRef.current = null;
+    revokeStripUrl();
+    setStripPreviewUrl(null);
+    setStripBlob(null);
+    setSignedDownloadUrl(null);
+    setUploadedStripToStorage(false);
+    setIsBuildingStrip(false);
+    setRevealError(null);
+  }, [revokeStripUrl]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      buildRunIdRef.current += 1;
       clearCountdown();
       revokeStripUrl();
       void onCameraReadyChange(false);
@@ -152,112 +190,131 @@ export function CoupleBooth({
     void onCameraReadyChange(cameraStatus === "ready");
   }, [cameraStatus, onCameraReadyChange]);
 
-  // Fetch authoritative Couple session state from Postgres (also restores after page refresh)
-  const fetchCoupleState = useCallback(async () => {
-    try {
-      const res = await fetch("/api/rooms/couple/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: roomCode, participantId }),
-      });
+  // Background persistence of the composed strip to private Supabase Storage.
+  // Never blocks displaying the already-composed strip to the user.
+  const persistStripInBackground = useCallback(
+    async (
+      sessionId: string,
+      composedBlob: Blob,
+      runId: number,
+    ) => {
+      const isStale = () => !mountedRef.current || buildRunIdRef.current !== runId;
 
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as {
-          message?: string;
-        } | null;
-        throw new Error(
-          errBody?.message ?? "Could not load Couple mode session.",
-        );
+      const uploadStrip = async () => {
+        const signRes = await fetch("/api/rooms/couple/strip-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: roomCode,
+            participantId,
+            sessionId,
+            action: "upload",
+          }),
+        });
+        if (!signRes.ok) return false;
+        const signed = (await signRes.json()) as CoupleStripUploadResponse;
+        const supabase = getSupabaseBrowserClient();
+        const { error } = await supabase.storage
+          .from(signed.bucket)
+          .uploadToSignedUrl(signed.path, signed.token, composedBlob, {
+            contentType: "image/png",
+          });
+        return !error;
+      };
+
+      try {
+        if (slot === 1) {
+          const ok = await uploadStrip();
+          if (ok && !isStale()) {
+            await sendEvent("couple_strip_ready", { sessionId });
+          }
+        } else {
+          await new Promise<void>((resolve) => {
+            const timeout = window.setTimeout(() => {
+              stripReadyResolverRef.current = null;
+              resolve();
+            }, 3000);
+            stripReadyResolverRef.current = () => {
+              window.clearTimeout(timeout);
+              stripReadyResolverRef.current = null;
+              resolve();
+            };
+          });
+        }
+
+        if (isStale()) return;
+
+        let dlRes = await fetch("/api/rooms/couple/strip-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: roomCode,
+            participantId,
+            sessionId,
+            action: "download",
+          }),
+        });
+
+        if (!dlRes.ok && slot === 2) {
+          await uploadStrip();
+          if (isStale()) return;
+          dlRes = await fetch("/api/rooms/couple/strip-url", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              code: roomCode,
+              participantId,
+              sessionId,
+              action: "download",
+            }),
+          });
+        }
+
+        if (dlRes.ok && !isStale()) {
+          const dlData = (await dlRes.json()) as CoupleStripDownloadResponse;
+          setSignedDownloadUrl(dlData.downloadUrl);
+          setStripFilename(dlData.filename);
+          setUploadedStripToStorage(true);
+        }
+      } catch (err) {
+        // Non-fatal: the composed strip is already visible & downloadable locally
+        console.warn("[CoupleBooth] Background strip storage sync failed:", err);
       }
+    },
+    [roomCode, participantId, slot, sendEvent],
+  );
 
-      const data = (await res.json()) as CoupleStateResponse;
-      if (!mountedRef.current) return;
+  // Build and reveal the side-by-side strip with an explicit timeout and retryable error state.
+  // Scoped strictly by `buildRunIdRef` (never cancelled by redundant state refreshes for the same session).
+  const startStripReveal = useCallback(
+    async (
+      sessionId: string,
+      filterId: PhotoFilterId,
+      reveal: CoupleRevealUrls,
+    ) => {
+      const runId = ++buildRunIdRef.current;
+      revealSessionIdRef.current = sessionId;
 
-      setCoupleState(data);
-      setBoothError(null);
+      const isStale = () => !mountedRef.current || buildRunIdRef.current !== runId;
 
-      // If a fresh session was started (e.g. partner clicked Retake), clear old strip preview
-      if (
-        builtSessionIdRef.current &&
-        builtSessionIdRef.current !== data.session.id
-      ) {
-        builtSessionIdRef.current = null;
-        revokeStripUrl();
-        setStripPreviewUrl(null);
-        setStripBlob(null);
-        setSignedDownloadUrl(null);
-        setUploadedStripToStorage(false);
-        setIsBuildingStrip(false);
-      }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setBoothError(
-        err instanceof Error
-          ? err.message
-          : "Could not load Couple mode state.",
-      );
-    } finally {
-      if (mountedRef.current) {
-        setIsLoadingState(false);
-      }
-    }
-  }, [roomCode, participantId, revokeStripUrl]);
-
-  // Hydrate immediately on mount (restores state seamlessly after page refresh)
-  useEffect(() => {
-    void fetchCoupleState();
-  }, [fetchCoupleState]);
-
-  // Listen for partner turn updates, filter updates, resets, and strip readiness
-  useEffect(() => {
-    const unsubState = subscribeEvent("couple_state_changed", () => {
-      void fetchCoupleState();
-    });
-
-    const unsubStripReady = subscribeEvent("couple_strip_ready", (payload) => {
-      const sid = typeof payload.sessionId === "string" ? payload.sessionId : null;
-      if (sid && builtSessionIdRef.current === sid) {
-        stripReadyResolverRef.current?.();
-      }
-    });
-
-    return () => {
-      unsubState();
-      unsubStripReady();
-    };
-  }, [subscribeEvent, fetchCoupleState]);
-
-  // Once all 8 shots are taken and the server unlocks reveal URLs, build & reveal the side-by-side strip
-  useEffect(() => {
-    const session = coupleState?.session;
-    const reveal = coupleState?.reveal;
-
-    if (
-      !session ||
-      session.status !== "completed" ||
-      !reveal ||
-      builtSessionIdRef.current === session.id
-    ) {
-      return;
-    }
-
-    builtSessionIdRef.current = session.id;
-    let cancelled = false;
-
-    const buildAndPersistStrip = async () => {
       setIsBuildingStrip(true);
+      setRevealError(null);
       setBoothError(null);
 
       try {
-        const composedBlob = await composeVerticalStrip({
-          slot1Urls: reveal.slot1Urls,
-          slot2Urls: reveal.slot2Urls,
-          roomCode,
-          filterId: session.filter,
-          modeLabel: "COUPLE",
-        });
+        const composedBlob = await withTimeout(
+          composeVerticalStrip({
+            slot1Urls: reveal.slot1Urls,
+            slot2Urls: reveal.slot2Urls,
+            roomCode,
+            filterId,
+            modeLabel: "COUPLE",
+          }),
+          COUPLE_REVEAL_TIMEOUT_MS,
+          "Revealing your strip took too long. Tap Retry to fetch fresh photo links and try again.",
+        );
 
-        if (cancelled || !mountedRef.current) return;
+        if (isStale()) return;
 
         revokeStripUrl();
         const objectUrl = URL.createObjectURL(composedBlob);
@@ -283,104 +340,224 @@ export function CoupleBooth({
           setCanWebShareFile(false);
         }
 
-        // Upload final combined strip to private Supabase Storage via server-issued Signed URL
-        const uploadStrip = async () => {
-          const signRes = await fetch("/api/rooms/couple/strip-url", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              code: roomCode,
-              participantId,
-              sessionId: session.id,
-              action: "upload",
-            }),
-          });
-          if (!signRes.ok) return false;
-          const signed = (await signRes.json()) as CoupleStripUploadResponse;
-          const supabase = getSupabaseBrowserClient();
-          const { error } = await supabase.storage
-            .from(signed.bucket)
-            .uploadToSignedUrl(signed.path, signed.token, composedBlob, {
-              contentType: "image/png",
-            });
-          return !error;
-        };
-
-        if (slot === 1) {
-          const ok = await uploadStrip();
-          if (ok) {
-            await sendEvent("couple_strip_ready", { sessionId: session.id });
-          }
-        } else {
-          await new Promise<void>((resolve) => {
-            const timeout = window.setTimeout(() => {
-              stripReadyResolverRef.current = null;
-              resolve();
-            }, 3000);
-            stripReadyResolverRef.current = () => {
-              window.clearTimeout(timeout);
-              stripReadyResolverRef.current = null;
-              resolve();
-            };
-          });
-        }
-
-        if (cancelled || !mountedRef.current) return;
-
-        let dlRes = await fetch("/api/rooms/couple/strip-url", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            code: roomCode,
-            participantId,
-            sessionId: session.id,
-            action: "download",
-          }),
-        });
-
-        if (!dlRes.ok && slot === 2) {
-          await uploadStrip();
-          if (cancelled || !mountedRef.current) return;
-          dlRes = await fetch("/api/rooms/couple/strip-url", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              code: roomCode,
-              participantId,
-              sessionId: session.id,
-              action: "download",
-            }),
-          });
-        }
-
-        if (dlRes.ok && !cancelled && mountedRef.current) {
-          const dlData = (await dlRes.json()) as CoupleStripDownloadResponse;
-          setSignedDownloadUrl(dlData.downloadUrl);
-          setStripFilename(dlData.filename);
-          setUploadedStripToStorage(true);
-        }
+        // Reveal the finished strip immediately; upload to private Storage in the background
+        setIsBuildingStrip(false);
+        void persistStripInBackground(sessionId, composedBlob, runId);
       } catch (err) {
-        if (!cancelled && mountedRef.current) {
-          builtSessionIdRef.current = null;
-          setBoothError(
-            err instanceof Error
-              ? err.message
-              : "Could not reveal the combined Couple strip.",
+        if (isStale()) return;
+        revealSessionIdRef.current = null;
+        setIsBuildingStrip(false);
+        setRevealError(
+          err instanceof Error
+            ? err.message
+            : "Could not reveal the combined Couple strip. Tap Retry to try again.",
+        );
+      }
+    },
+    [roomCode, revokeStripUrl, persistStripInBackground],
+  );
+
+  // Fetch authoritative Couple session state from Postgres (used on load, reconnect, poll, and retry)
+  const fetchCoupleState = useCallback(
+    async (options?: { forceRevealRetry?: boolean; silent?: boolean }) => {
+      if (fetchInFlightRef.current && !options?.forceRevealRetry) {
+        return null;
+      }
+      fetchInFlightRef.current = true;
+
+      try {
+        const res = await withTimeout(
+          fetch("/api/rooms/couple/state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: roomCode, participantId }),
+          }),
+          15_000,
+          "Loading Couple session timed out. Tap Retry to reconnect.",
+        );
+
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => null)) as {
+            message?: string;
+          } | null;
+          throw new Error(
+            errBody?.message ?? "Could not load Couple mode session.",
           );
         }
-      } finally {
-        if (!cancelled && mountedRef.current) {
+
+        const data = (await res.json()) as CoupleStateResponse;
+        if (!mountedRef.current) return null;
+
+        // If a fresh session was started (e.g. partner clicked Retake), clear old strip preview
+        if (
+          revealSessionIdRef.current &&
+          revealSessionIdRef.current !== data.session.id
+        ) {
+          clearStripArtifacts();
+        }
+
+        setCoupleState(data);
+        setInitialLoadError(null);
+        if (!options?.silent) {
+          setBoothError(null);
+        }
+
+        // If all 8 shots are taken and we haven't started revealing this session yet (or retry was forced), start reveal
+        if (
+          data.session.status === "completed" &&
+          data.reveal &&
+          (options?.forceRevealRetry ||
+            revealSessionIdRef.current !== data.session.id)
+        ) {
+          void startStripReveal(data.session.id, data.session.filter, data.reveal);
+        }
+
+        return data;
+      } catch (err) {
+        if (!mountedRef.current) return null;
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Could not load Couple mode state.";
+        if (!latestStateRef.current) {
+          setInitialLoadError(message);
+        } else if (options?.forceRevealRetry) {
+          setRevealError(message);
           setIsBuildingStrip(false);
+        } else if (!options?.silent) {
+          setBoothError(message);
+        }
+        return null;
+      } finally {
+        fetchInFlightRef.current = false;
+        if (mountedRef.current) {
+          setIsLoadingState(false);
         }
       }
-    };
+    },
+    [roomCode, participantId, clearStripArtifacts, startStripReveal],
+  );
 
-    void buildAndPersistStrip();
+  // 1. Hydrate immediately on mount (restores state after page refresh)
+  useEffect(() => {
+    void fetchCoupleState();
+  }, [fetchCoupleState]);
+
+  // 2. Refetch whenever Realtime reconnects or the tab returns to foreground / comes online
+  useEffect(() => {
+    const prev = prevChannelStatusRef.current;
+    prevChannelStatusRef.current = channelStatus;
+    if (channelStatus === "connected" && prev !== "connected") {
+      void fetchCoupleState({ silent: true });
+    }
+  }, [channelStatus, fetchCoupleState]);
+
+  useEffect(() => {
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void fetchCoupleState({ silent: true });
+      }
+    };
+    window.addEventListener("online", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
+    return () => {
+      window.removeEventListener("online", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
+    };
+  }, [fetchCoupleState]);
+
+  // 3. Poll server state while waiting so we never rely on a single Realtime broadcast
+  const pollingEnabled = shouldPollCoupleState({
+    sessionStatus: coupleState?.session.status ?? null,
+    currentTurnSlot: coupleState?.session.currentTurnSlot ?? null,
+    callerSlot: slot,
+    hasRevealUrls: Boolean(coupleState?.reveal),
+    hasStripPreview: Boolean(stripPreviewUrl),
+    isCapturing,
+  });
+
+  useEffect(() => {
+    if (!pollingEnabled) return;
+    const interval = window.setInterval(() => {
+      void fetchCoupleState({ silent: true });
+    }, COUPLE_POLL_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, [pollingEnabled, fetchCoupleState]);
+
+  // 4. Listen for Realtime broadcasts for instant turn transitions & strip upload notifications
+  useEffect(() => {
+    const unsubState = subscribeEvent("couple_state_changed", (payload) => {
+      const triggeredBy =
+        typeof payload.triggeredBy === "string" ? payload.triggeredBy : null;
+      const payloadSessionId =
+        typeof payload.sessionId === "string" ? payload.sessionId : null;
+      const payloadTakenCount =
+        typeof payload.takenCount === "number" ? payload.takenCount : null;
+
+      // Skip redundant self-echo when this tab already applied the exact same state update
+      const current = latestStateRef.current;
+      if (
+        triggeredBy === participantId &&
+        current &&
+        payloadSessionId === current.session.id &&
+        payloadTakenCount !== null &&
+        payloadTakenCount <= current.session.takenCount
+      ) {
+        return;
+      }
+
+      void fetchCoupleState({ silent: true });
+    });
+
+    const unsubStripReady = subscribeEvent("couple_strip_ready", (payload) => {
+      const sid = typeof payload.sessionId === "string" ? payload.sessionId : null;
+      if (sid && revealSessionIdRef.current === sid) {
+        stripReadyResolverRef.current?.();
+      }
+    });
 
     return () => {
-      cancelled = true;
+      unsubState();
+      unsubStripReady();
     };
-  }, [coupleState, roomCode, participantId, slot, revokeStripUrl, sendEvent]);
+  }, [subscribeEvent, fetchCoupleState, participantId]);
+
+  // 5. Fallback trigger if state transitions to completed with reveal URLs directly (e.g. shot-complete)
+  const completedSessionId =
+    coupleState?.session.status === "completed" ? coupleState.session.id : null;
+  const completedFilter = coupleState?.session.filter ?? "none";
+  const completedReveal = coupleState?.reveal ?? null;
+
+  useEffect(() => {
+    if (
+      !completedSessionId ||
+      !completedReveal ||
+      revealSessionIdRef.current === completedSessionId ||
+      revealError
+    ) {
+      return;
+    }
+    void startStripReveal(completedSessionId, completedFilter, completedReveal);
+  }, [
+    completedSessionId,
+    completedFilter,
+    completedReveal,
+    revealError,
+    startStripReveal,
+  ]);
+
+  const handleRetryReveal = () => {
+    setRevealError(null);
+    setIsBuildingStrip(true);
+    revealSessionIdRef.current = null;
+    void fetchCoupleState({ forceRevealRetry: true });
+  };
+
+  const handleRetryInitialLoad = () => {
+    setInitialLoadError(null);
+    setIsLoadingState(true);
+    void fetchCoupleState();
+  };
 
   const handleSelectFilter = async (filterId: PhotoFilterId) => {
     if (!coupleState || coupleState.session.status !== "in_progress" || isCapturing) {
@@ -414,6 +591,7 @@ export function CoupleBooth({
       await sendEvent("couple_state_changed", {
         sessionId: updated.session.id,
         filter: filterId,
+        triggeredBy: participantId,
       });
     } catch {
       setBoothError("Could not update filter. Please try again.");
@@ -507,6 +685,7 @@ export function CoupleBooth({
       await sendEvent("couple_state_changed", {
         sessionId: updatedState.session.id,
         takenCount: updatedState.session.takenCount,
+        triggeredBy: participantId,
       });
     },
     [getVideoElement, roomCode, participantId, fetchCoupleState, sendEvent],
@@ -599,18 +778,14 @@ export function CoupleBooth({
       const fresh = (await res.json()) as CoupleStateResponse;
       if (!mountedRef.current) return;
 
-      builtSessionIdRef.current = null;
-      revokeStripUrl();
-      setStripPreviewUrl(null);
-      setStripBlob(null);
-      setSignedDownloadUrl(null);
-      setUploadedStripToStorage(false);
-      setIsBuildingStrip(false);
+      clearStripArtifacts();
       setCoupleState(fresh);
 
       await sendEvent("couple_state_changed", {
         sessionId: fresh.session.id,
+        takenCount: 0,
         reset: true,
+        triggeredBy: participantId,
       });
     } catch (err) {
       if (mountedRef.current) {
@@ -722,18 +897,64 @@ export function CoupleBooth({
         </div>
       )}
 
-      {/* Initial loading state */}
-      {isLoadingState && !session ? (
-        <div className="flex flex-col items-center justify-center py-16 text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-[#c94a57]" />
-          <p className="mt-3 text-sm font-medium text-[#1c1917]">
-            Loading your Couple session…
-          </p>
-        </div>
+      {/* Initial loading / error state */}
+      {!session ? (
+        initialLoadError ? (
+          <div
+            role="alert"
+            className="mt-6 flex flex-col items-center justify-center rounded-3xl border border-rose-200 bg-rose-50/70 px-6 py-12 text-center"
+          >
+            <AlertCircle className="h-8 w-8 text-rose-600" />
+            <h3 className="font-display mt-3 text-2xl text-[#1c1917]">
+              Couldn&apos;t load your Couple session
+            </h3>
+            <p className="mt-1.5 max-w-md text-sm text-rose-900">
+              {initialLoadError}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetryInitialLoad}
+              className="mt-5 inline-flex min-h-[48px] touch-manipulation items-center gap-2 rounded-2xl bg-[#1c1917] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#332e2b]"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center justify-center py-16 text-center">
+            <Loader2 className="h-8 w-8 animate-spin text-[#c94a57]" />
+            <p className="mt-3 text-sm font-medium text-[#1c1917]">
+              {isLoadingState
+                ? "Loading your Couple session…"
+                : "Syncing Couple session…"}
+            </p>
+          </div>
+        )
       ) : isCompleted ? (
         /* REVEAL VIEW (ALL 8 SHOTS TAKEN) */
         <div className="mt-6">
-          {isBuildingStrip || !stripPreviewUrl ? (
+          {revealError ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center justify-center rounded-3xl border border-rose-200 bg-rose-50/70 px-6 py-12 text-center"
+            >
+              <AlertCircle className="h-9 w-9 text-rose-600" />
+              <h3 className="font-display mt-3 text-3xl text-[#1c1917]">
+                Couldn&apos;t load your strip yet
+              </h3>
+              <p className="mt-2 max-w-md text-sm text-rose-900">
+                {revealError}
+              </p>
+              <button
+                type="button"
+                onClick={handleRetryReveal}
+                className="mt-5 inline-flex min-h-[48px] touch-manipulation items-center gap-2 rounded-2xl bg-[#c94a57] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#b53e4b]"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Retry reveal
+              </button>
+            </div>
+          ) : isBuildingStrip || !stripPreviewUrl ? (
             <div className="flex flex-col items-center justify-center rounded-3xl border border-[#f0d5d9] bg-[#fdf4f5] px-6 py-16 text-center">
               <Loader2 className="h-9 w-9 animate-spin text-[#c94a57]" />
               <h3 className="font-display mt-4 text-3xl text-[#1c1917]">
@@ -743,6 +964,14 @@ export function CoupleBooth({
                 Unlocking both halves from private storage and combining them
                 side by side…
               </p>
+              <button
+                type="button"
+                onClick={handleRetryReveal}
+                className="mt-6 inline-flex min-h-[44px] touch-manipulation items-center gap-1.5 rounded-xl border border-[#e5ccd0] bg-white px-4 py-2 text-xs font-semibold text-[#6b625b] transition hover:bg-[#faf6f0] hover:text-[#1c1917]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh reveal
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,360px)_1fr]">
@@ -858,13 +1087,13 @@ export function CoupleBooth({
               <div>
                 <p className="text-sm font-bold">
                   {isMyTurn
-                    ? `Your turn — Pose ${session?.currentPose ?? 1} of ${COUPLE_TOTAL_POSES}`
-                    : `${slotDisplayName(session?.currentTurnSlot ?? 1)}'s turn — Pose ${session?.currentPose ?? 1} of ${COUPLE_TOTAL_POSES}`}
+                    ? `Your turn — Pose ${session.currentPose} of ${COUPLE_TOTAL_POSES}`
+                    : `${slotDisplayName(session.currentTurnSlot ?? 1)}'s turn — Pose ${session.currentPose} of ${COUPLE_TOTAL_POSES}`}
                 </p>
                 <p className="text-xs text-[#6b625b]">
                   {isMyTurn
                     ? `You are ${slotDisplayName(slot)}. Strike your pose — your partner won't see it until all 8 shots are done.`
-                    : `Waiting for your partner (${slotDisplayName(partnerSlot)}) to snap Pose ${session?.currentPose ?? 1}. Their photo stays hidden until 8/8.`}
+                    : `Waiting for your partner (${slotDisplayName(partnerSlot)}) to snap Pose ${session.currentPose}. Their photo stays hidden until 8/8.`}
                 </p>
               </div>
             </div>
@@ -997,13 +1226,13 @@ export function CoupleBooth({
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       {countdownValue !== null
-                        ? `Snapping Pose ${session?.currentPose ?? 1} in ${countdownValue}…`
+                        ? `Snapping Pose ${session.currentPose} in ${countdownValue}…`
                         : "Saving pose…"}
                     </>
                   ) : isMyTurn ? (
                     <>
                       <Camera className="h-4 w-4" />
-                      Snap Pose {session?.currentPose ?? 1} (3s countdown)
+                      Snap Pose {session.currentPose} (3s countdown)
                     </>
                   ) : (
                     <>
@@ -1024,7 +1253,7 @@ export function CoupleBooth({
                     Strip progress (User A → User B)
                   </h3>
                   <span className="font-mono text-xs font-semibold text-[#1c1917]">
-                    {session?.takenCount ?? 0}/{COUPLE_TOTAL_SHOTS} shots
+                    {session.takenCount}/{COUPLE_TOTAL_SHOTS} shots
                   </span>
                 </div>
 
@@ -1039,8 +1268,8 @@ export function CoupleBooth({
                         !isSelfHalf && partnerTakenSet.has(poseNum);
                       const isActiveTurn =
                         !isCompleted &&
-                        session?.currentPose === poseNum &&
-                        session?.currentTurnSlot === halfSlot;
+                        session.currentPose === poseNum &&
+                        session.currentTurnSlot === halfSlot;
 
                       return (
                         <div

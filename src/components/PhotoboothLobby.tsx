@@ -524,6 +524,7 @@ export function PhotoboothLobby() {
                     roomCode={activeRoom.room.code}
                     participantId={participantId}
                     slot={activeRoom.slot}
+                    channelStatus={channelStatus}
                     onCameraReadyChange={setCameraReady}
                     sendEvent={sendEvent}
                     subscribeEvent={subscribeEvent}
