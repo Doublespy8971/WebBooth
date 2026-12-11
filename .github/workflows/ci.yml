@@ -45,11 +45,12 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_dummy_key
           SUPABASE_SECRET_KEY: sb_secret_ci_dummy_key
+          CRON_SECRET: ci_dummy_cron_secret
 
-      - name: Verify server secret key is excluded from client bundle
+      - name: Verify server secrets are excluded from client bundle
         run: |
-          if grep -rn "SUPABASE_SECRET_KEY\|sb_secret_ci_dummy_key" .next/static/; then
-            echo "Error: Server secret key leaked into client bundle!"
+          if grep -rn "SUPABASE_SECRET_KEY\|sb_secret_ci_dummy_key\|CRON_SECRET\|ci_dummy_cron_secret" .next/static/; then
+            echo "Error: Server secret leaked into client bundle!"
             exit 1
           fi
           echo "Verified: No server secret references in .next/static/"

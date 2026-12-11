@@ -19,13 +19,29 @@ create table if not exists public.rooms (
   id uuid primary key default gen_random_uuid(),
   code text not null unique,
   selected_mode text null,
+  music_source text null,
+  music_track_id text null,
+  music_title text null,
+  music_start_seconds integer not null default 0,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default (now() + interval '24 hours'),
   constraint rooms_code_format check (code ~ '^[A-Z0-9]{6}$'),
   constraint rooms_selected_mode_valid check (
     selected_mode is null or selected_mode in ('standard', 'couple')
+  ),
+  constraint rooms_music_source_valid check (
+    music_source is null or music_source in ('youtube', 'preloaded')
+  ),
+  constraint rooms_music_start_seconds_valid check (
+    music_start_seconds >= 0 and music_start_seconds <= 36000
   )
 );
+
+-- Ensure music columns exist when re-running this script on an existing database
+alter table public.rooms add column if not exists music_source text null;
+alter table public.rooms add column if not exists music_track_id text null;
+alter table public.rooms add column if not exists music_title text null;
+alter table public.rooms add column if not exists music_start_seconds integer not null default 0;
 
 create index if not exists idx_rooms_expires_at
   on public.rooms (expires_at);
@@ -82,6 +98,10 @@ begin
       'id', v_room.id,
       'code', v_room.code,
       'selected_mode', v_room.selected_mode,
+      'music_source', v_room.music_source,
+      'music_track_id', v_room.music_track_id,
+      'music_title', v_room.music_title,
+      'music_start_seconds', v_room.music_start_seconds,
       'created_at', v_room.created_at,
       'expires_at', v_room.expires_at
     )
@@ -193,6 +213,10 @@ begin
       'id', v_room.id,
       'code', v_room.code,
       'selected_mode', v_room.selected_mode,
+      'music_source', v_room.music_source,
+      'music_track_id', v_room.music_track_id,
+      'music_title', v_room.music_title,
+      'music_start_seconds', v_room.music_start_seconds,
       'created_at', v_room.created_at,
       'expires_at', v_room.expires_at
     )
@@ -295,6 +319,10 @@ begin
       'id', v_room.id,
       'code', v_room.code,
       'selected_mode', v_room.selected_mode,
+      'music_source', v_room.music_source,
+      'music_track_id', v_room.music_track_id,
+      'music_title', v_room.music_title,
+      'music_start_seconds', v_room.music_start_seconds,
       'created_at', v_room.created_at,
       'expires_at', v_room.expires_at
     )
@@ -872,6 +900,87 @@ grant execute on function public.prepare_couple_shot(text, uuid, uuid, smallint)
 grant execute on function public.record_couple_shot(text, uuid, uuid, smallint, text) to service_role;
 grant execute on function public.update_couple_filter(text, uuid, uuid, text) to service_role;
 grant execute on function public.reset_couple_session(text, uuid, text) to service_role;
+
+-- ============================================================================
+-- 12. Room Music Selection RPC (persisted per room for refresh & sync)
+-- ============================================================================
+
+create or replace function public.set_room_music(
+  p_code text,
+  p_participant_id uuid,
+  p_source text,
+  p_track_id text,
+  p_title text,
+  p_start_seconds integer default 0
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_code text := upper(trim(p_code));
+  v_room public.rooms%rowtype;
+  v_start integer := greatest(0, least(36000, coalesce(p_start_seconds, 0)));
+begin
+  if p_source is not null and p_source not in ('youtube', 'preloaded') then
+    return jsonb_build_object('status', 'invalid_format');
+  end if;
+
+  if p_source is not null and (p_track_id is null or length(trim(p_track_id)) = 0) then
+    return jsonb_build_object('status', 'invalid_format');
+  end if;
+
+  select *
+    into v_room
+    from public.rooms
+   where code = v_code
+   for update;
+
+  if not found then
+    return jsonb_build_object('status', 'invalid');
+  end if;
+
+  if v_room.expires_at <= now() then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if not exists (
+    select 1
+      from public.room_participants
+     where room_id = v_room.id
+       and participant_id = p_participant_id
+  ) then
+    return jsonb_build_object('status', 'forbidden');
+  end if;
+
+  update public.rooms
+     set music_source = p_source,
+         music_track_id = case when p_source is null then null else trim(p_track_id) end,
+         music_title = case when p_source is null then null else left(coalesce(trim(p_title), ''), 120) end,
+         music_start_seconds = case when p_source is null then 0 else v_start end
+   where id = v_room.id
+   returning * into v_room;
+
+  return jsonb_build_object(
+    'status', 'updated',
+    'room', jsonb_build_object(
+      'id', v_room.id,
+      'code', v_room.code,
+      'selected_mode', v_room.selected_mode,
+      'music_source', v_room.music_source,
+      'music_track_id', v_room.music_track_id,
+      'music_title', v_room.music_title,
+      'music_start_seconds', v_room.music_start_seconds,
+      'created_at', v_room.created_at,
+      'expires_at', v_room.expires_at
+    )
+  );
+end;
+$$;
+
+revoke all on function public.set_room_music(text, uuid, text, text, text, integer) from public, anon, authenticated;
+grant execute on function public.set_room_music(text, uuid, text, text, text, integer) to service_role;
 
 -- Optional: If you enable the pg_cron extension in Supabase, schedule hourly cleanup:
 -- select cron.schedule(

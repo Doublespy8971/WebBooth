@@ -21,9 +21,15 @@ A private 2-person couples' web photobooth built with **Next.js (App Router)**, 
   - Automatically reveals both halves side by side in a vertical strip PNG with download once all 8 shots are complete.
   - Persists session progress, filter, and turns in Postgres so state restores seamlessly after a page refresh.
 
+- **Booth Soundtrack (Pre-Session Music Sync)**:
+  - Paste any YouTube link (rendered visibly via the official YouTube IFrame Player API with `playsinline: 1` and unembeddable video error handling) or pick a preloaded track from `/public/audio`.
+  - Syncs the selected song and start timestamp across both users, requiring a **"Ready"** tap on each device so mobile Safari/Chrome autoplay is never blocked.
+- **Expired-Room Photo Cleanup**:
+  - Scheduled via Vercel Cron (`vercel.json` → `GET /api/cron/cleanup-expired` authenticated with `CRON_SECRET`) to delete all stored photos in `photobooth-private` for expired rooms (>24h) before removing their database rows.
+
 ## Environment Variables
 
-Copy `.env.example` to `.env.local` and fill in your Supabase project values:
+Copy `.env.example` to `.env.local` and fill in your values:
 
 ```bash
 cp .env.example .env.local
@@ -33,7 +39,8 @@ cp .env.example .env.local
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Client & Server | Your Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Client only | Browser Supabase client for Realtime Presence & Broadcast |
-| `SUPABASE_SECRET_KEY` | Server only (`import "server-only"`) | Next.js Route Handlers for room creation, joining, leaving, and mode updates |
+| `SUPABASE_SECRET_KEY` | Server only (`import "server-only"`) | Next.js Route Handlers for room CRUD, signed URLs, and cleanup |
+| `CRON_SECRET` | Server only | Bearer secret authenticating Vercel Cron requests to `/api/cron/cleanup-expired` |
 
 ## Supabase SQL Setup
 

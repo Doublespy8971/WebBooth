@@ -18,9 +18,11 @@ import {
 } from "lucide-react";
 import { CoupleBooth } from "@/components/CoupleBooth";
 import { ModePanel } from "@/components/ModePanel";
+import { MusicPlayer } from "@/components/MusicPlayer";
 import { PresenceBar } from "@/components/PresenceBar";
 import { StandardBooth } from "@/components/StandardBooth";
 import { useRoomPresence } from "@/hooks/useRoomPresence";
+import type { RoomMusicSelection } from "@/lib/music";
 import {
   formatRemainingTime,
   getRoomErrorCopy,
@@ -107,12 +109,14 @@ export function PhotoboothLobby() {
     channelStatus,
     partnerStatus,
     partnerCameraReady,
+    partnerMusicReadyKey,
     presentCount,
     bothConnected,
     selectedMode,
     lastNotice,
     broadcastMode,
     setCameraReady,
+    setMusicReadyKey,
     sendEvent,
     subscribeEvent,
     disconnect,
@@ -403,6 +407,23 @@ export function PhotoboothLobby() {
     }
   };
 
+  const handleMusicSelectionPersisted = useCallback(
+    (next: RoomMusicSelection | null) => {
+      setActiveRoom((prev) =>
+        prev
+          ? {
+              ...prev,
+              room: {
+                ...prev.room,
+                music: next,
+              },
+            }
+          : null,
+      );
+    },
+    [],
+  );
+
   // Switch into full Booth Room view once both users connect, when partner disconnects
   // after connecting, or when joining as a guest.
   const showFullRoomView = Boolean(
@@ -467,36 +488,56 @@ export function PhotoboothLobby() {
             />
 
             {bothConnected ? (
-              selectedMode === "standard" && participantId ? (
-                <StandardBooth
-                  roomCode={activeRoom.room.code}
-                  participantId={participantId}
-                  slot={activeRoom.slot}
-                  bothConnected={bothConnected}
-                  partnerCameraReady={partnerCameraReady}
-                  onCameraReadyChange={setCameraReady}
-                  sendEvent={sendEvent}
-                  subscribeEvent={subscribeEvent}
-                  onBackToModes={() => void handleSelectMode(null)}
-                />
-              ) : selectedMode === "couple" && participantId ? (
-                <CoupleBooth
-                  roomCode={activeRoom.room.code}
-                  participantId={participantId}
-                  slot={activeRoom.slot}
-                  onCameraReadyChange={setCameraReady}
-                  sendEvent={sendEvent}
-                  subscribeEvent={subscribeEvent}
-                  onBackToModes={() => void handleSelectMode(null)}
-                />
-              ) : (
-                <ModePanel
-                  selectedMode={selectedMode}
-                  isSaving={isSavingMode}
-                  errorMessage={modeError}
-                  onSelectMode={(mode) => void handleSelectMode(mode)}
-                />
-              )
+              <>
+                {participantId && (
+                  <MusicPlayer
+                    roomCode={activeRoom.room.code}
+                    participantId={participantId}
+                    slot={activeRoom.slot}
+                    bothConnected={bothConnected}
+                    selection={activeRoom.room.music}
+                    partnerMusicReadyKey={partnerMusicReadyKey}
+                    isInActiveBooth={
+                      selectedMode === "standard" || selectedMode === "couple"
+                    }
+                    onSelectionPersisted={handleMusicSelectionPersisted}
+                    onMusicReadyChange={setMusicReadyKey}
+                    sendEvent={sendEvent}
+                    subscribeEvent={subscribeEvent}
+                  />
+                )}
+
+                {selectedMode === "standard" && participantId ? (
+                  <StandardBooth
+                    roomCode={activeRoom.room.code}
+                    participantId={participantId}
+                    slot={activeRoom.slot}
+                    bothConnected={bothConnected}
+                    partnerCameraReady={partnerCameraReady}
+                    onCameraReadyChange={setCameraReady}
+                    sendEvent={sendEvent}
+                    subscribeEvent={subscribeEvent}
+                    onBackToModes={() => void handleSelectMode(null)}
+                  />
+                ) : selectedMode === "couple" && participantId ? (
+                  <CoupleBooth
+                    roomCode={activeRoom.room.code}
+                    participantId={participantId}
+                    slot={activeRoom.slot}
+                    onCameraReadyChange={setCameraReady}
+                    sendEvent={sendEvent}
+                    subscribeEvent={subscribeEvent}
+                    onBackToModes={() => void handleSelectMode(null)}
+                  />
+                ) : (
+                  <ModePanel
+                    selectedMode={selectedMode}
+                    isSaving={isSavingMode}
+                    errorMessage={modeError}
+                    onSelectMode={(mode) => void handleSelectMode(mode)}
+                  />
+                )}
+              </>
             ) : (
               <section className="rounded-3xl border border-[#e8dfd5] bg-white p-8 text-center shadow-[0_18px_48px_-22px_rgba(28,25,23,0.14)]">
                 <div

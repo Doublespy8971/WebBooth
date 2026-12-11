@@ -26,6 +26,7 @@ export interface PresentParticipant {
   slot: RoomSlot;
   joinedAt: string;
   cameraReady: boolean;
+  musicReadyKey: string | null;
 }
 
 export interface PresenceEventNotice {
@@ -47,6 +48,7 @@ export interface UseRoomPresenceResult {
   channelStatus: ChannelStatus;
   partnerStatus: PartnerStatus;
   partnerCameraReady: boolean;
+  partnerMusicReadyKey: string | null;
   participants: PresentParticipant[];
   presentCount: number;
   bothConnected: boolean;
@@ -54,6 +56,7 @@ export interface UseRoomPresenceResult {
   lastNotice: PresenceEventNotice | null;
   broadcastMode: (mode: RoomMode | null) => Promise<void>;
   setCameraReady: (ready: boolean) => Promise<void>;
+  setMusicReadyKey: (readyKey: string | null) => Promise<void>;
   sendEvent: (event: string, payload: Record<string, unknown>) => Promise<void>;
   subscribeEvent: (event: string, handler: BroadcastHandler) => () => void;
   disconnect: () => Promise<void>;
@@ -75,9 +78,19 @@ function parsePresenceEntries(
         ? meta.joinedAt
         : new Date().toISOString();
     const cameraReady = Boolean(meta?.cameraReady);
+    const musicReadyKey =
+      typeof meta?.musicReadyKey === "string" && meta.musicReadyKey.length > 0
+        ? meta.musicReadyKey
+        : null;
 
     if (!byId.has(participantId)) {
-      byId.set(participantId, { participantId, slot, joinedAt, cameraReady });
+      byId.set(participantId, {
+        participantId,
+        slot,
+        joinedAt,
+        cameraReady,
+        musicReadyKey,
+      });
     }
   }
 
@@ -94,6 +107,10 @@ const ROOM_BROADCAST_EVENTS = [
   "standard_shoot_cancel",
   "couple_state_changed",
   "couple_strip_ready",
+  "music_updated",
+  "music_play_sync",
+  "music_pause_sync",
+  "music_embed_error",
 ] as const;
 
 export function useRoomPresence({
@@ -112,6 +129,7 @@ export function useRoomPresence({
   const partnerConnectedRef = useRef(false);
   const joinedAtRef = useRef<string>(new Date().toISOString());
   const cameraReadyRef = useRef<boolean>(false);
+  const musicReadyKeyRef = useRef<string | null>(null);
   const listenersRef = useRef<Map<string, Set<BroadcastHandler>>>(new Map());
 
   // Sync initialMode when entering a room that already has a saved mode
@@ -146,6 +164,7 @@ export function useRoomPresence({
       setLastNotice(null);
       partnerConnectedRef.current = false;
       cameraReadyRef.current = false;
+      musicReadyKeyRef.current = null;
       return;
     }
 
@@ -241,6 +260,7 @@ export function useRoomPresence({
             slot,
             joinedAt: joinedAtRef.current,
             cameraReady: cameraReadyRef.current,
+            musicReadyKey: musicReadyKeyRef.current,
           });
         } catch (err) {
           console.error("[WebBooth] Presence track error:", err);
@@ -306,6 +326,27 @@ export function useRoomPresence({
           slot,
           joinedAt: joinedAtRef.current,
           cameraReady: ready,
+          musicReadyKey: musicReadyKeyRef.current,
+        });
+      } catch {
+        // Presence will re-track on next subscribe if disconnected
+      }
+    },
+    [participantId, slot],
+  );
+
+  const setMusicReadyKey = useCallback(
+    async (readyKey: string | null) => {
+      musicReadyKeyRef.current = readyKey;
+      const channel = channelRef.current;
+      if (!channel || !participantId || !slot) return;
+      try {
+        await channel.track({
+          participantId,
+          slot,
+          joinedAt: joinedAtRef.current,
+          cameraReady: cameraReadyRef.current,
+          musicReadyKey: readyKey,
         });
       } catch {
         // Presence will re-track on next subscribe if disconnected
@@ -351,6 +392,7 @@ export function useRoomPresence({
     : undefined;
   const partnerPresent = Boolean(partnerEntry);
   const partnerCameraReady = Boolean(partnerEntry?.cameraReady);
+  const partnerMusicReadyKey = partnerEntry?.musicReadyKey ?? null;
 
   const partnerStatus: PartnerStatus = partnerPresent
     ? "connected"
@@ -365,6 +407,7 @@ export function useRoomPresence({
     channelStatus,
     partnerStatus,
     partnerCameraReady,
+    partnerMusicReadyKey,
     participants,
     presentCount,
     bothConnected,
@@ -372,6 +415,7 @@ export function useRoomPresence({
     lastNotice,
     broadcastMode,
     setCameraReady,
+    setMusicReadyKey,
     sendEvent,
     subscribeEvent,
     disconnect,

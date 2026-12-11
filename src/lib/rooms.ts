@@ -1,3 +1,5 @@
+import type { MusicSource, RoomMusicSelection } from "./music.ts";
+
 // Unambiguous 32-character alphabet (omits 0/O and 1/I/L for easy verbal sharing)
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 6;
@@ -21,6 +23,7 @@ export interface RoomData {
   id: string;
   code: string;
   selectedMode: RoomMode | null;
+  music: RoomMusicSelection | null;
   createdAt: string;
   expiresAt: string;
 }
@@ -187,15 +190,36 @@ export interface RpcRoomPayload {
   id: string;
   code: string;
   selected_mode: RoomMode | null;
+  music_source?: MusicSource | null;
+  music_track_id?: string | null;
+  music_title?: string | null;
+  music_start_seconds?: number | null;
   created_at: string;
   expires_at: string;
 }
 
 export function mapRpcRoom(raw: RpcRoomPayload): RoomData {
+  const music: RoomMusicSelection | null =
+    (raw.music_source === "youtube" || raw.music_source === "preloaded") &&
+    typeof raw.music_track_id === "string" &&
+    raw.music_track_id.length > 0
+      ? {
+          source: raw.music_source,
+          trackId: raw.music_track_id,
+          title: raw.music_title ?? "",
+          startSeconds:
+            typeof raw.music_start_seconds === "number" &&
+            raw.music_start_seconds >= 0
+              ? Math.floor(raw.music_start_seconds)
+              : 0,
+        }
+      : null;
+
   return {
     id: raw.id,
     code: raw.code,
     selectedMode: raw.selected_mode,
+    music,
     createdAt: raw.created_at,
     expiresAt: raw.expires_at,
   };
