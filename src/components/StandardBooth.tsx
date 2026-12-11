@@ -202,9 +202,10 @@ export function StandardBooth({
   }, [phase]);
 
   // Report local camera readiness through Supabase Realtime Presence
+  // (also re-syncs whenever Realtime reconnects or partner rejoins after a refresh)
   useEffect(() => {
     void onCameraReadyChange(cameraStatus === "ready");
-  }, [cameraStatus, onCameraReadyChange]);
+  }, [cameraStatus, channelStatus, bothConnected, onCameraReadyChange]);
 
   useEffect(() => {
     return () => {
