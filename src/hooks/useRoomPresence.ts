@@ -1,0 +1,377 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import {
+  getRoomChannelName,
+  type RoomMode,
+  type RoomSlot,
+} from "@/lib/rooms";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseBrowserConfigured,
+} from "@/lib/supabase/client";
+
+export type ChannelStatus =
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "disconnected"
+  | "error";
+
+export type PartnerStatus = "waiting" | "connected" | "disconnected";
+
+export interface PresentParticipant {
+  participantId: string;
+  slot: RoomSlot;
+  joinedAt: string;
+  cameraReady: boolean;
+}
+
+export interface PresenceEventNotice {
+  type: "partner_joined" | "partner_left" | "self_disconnected" | "self_connected";
+  message: string;
+  timestamp: number;
+}
+
+export type BroadcastHandler = (payload: Record<string, unknown>) => void;
+
+interface UseRoomPresenceParams {
+  roomCode: string | null;
+  participantId: string | null;
+  slot: RoomSlot | null;
+  initialMode: RoomMode | null;
+}
+
+export interface UseRoomPresenceResult {
+  channelStatus: ChannelStatus;
+  partnerStatus: PartnerStatus;
+  partnerCameraReady: boolean;
+  participants: PresentParticipant[];
+  presentCount: number;
+  bothConnected: boolean;
+  selectedMode: RoomMode | null;
+  lastNotice: PresenceEventNotice | null;
+  broadcastMode: (mode: RoomMode | null) => Promise<void>;
+  setCameraReady: (ready: boolean) => Promise<void>;
+  sendEvent: (event: string, payload: Record<string, unknown>) => Promise<void>;
+  subscribeEvent: (event: string, handler: BroadcastHandler) => () => void;
+  disconnect: () => Promise<void>;
+}
+
+function parsePresenceEntries(
+  state: Record<string, Array<Record<string, unknown>>>,
+): PresentParticipant[] {
+  const byId = new Map<string, PresentParticipant>();
+
+  for (const [key, metas] of Object.entries(state)) {
+    const meta = metas[0];
+    const participantId =
+      typeof meta?.participantId === "string" ? meta.participantId : key;
+    const rawSlot = meta?.slot;
+    const slot: RoomSlot = rawSlot === 2 ? 2 : 1;
+    const joinedAt =
+      typeof meta?.joinedAt === "string"
+        ? meta.joinedAt
+        : new Date().toISOString();
+    const cameraReady = Boolean(meta?.cameraReady);
+
+    if (!byId.has(participantId)) {
+      byId.set(participantId, { participantId, slot, joinedAt, cameraReady });
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => a.slot - b.slot);
+}
+
+const STANDARD_BROADCAST_EVENTS = [
+  "standard_filter",
+  "standard_shoot_start",
+  "standard_pose_countdown",
+  "standard_frame_uploaded",
+  "standard_strip_ready",
+  "standard_retake",
+  "standard_shoot_cancel",
+] as const;
+
+export function useRoomPresence({
+  roomCode,
+  participantId,
+  slot,
+  initialMode,
+}: UseRoomPresenceParams): UseRoomPresenceResult {
+  const [channelStatus, setChannelStatus] = useState<ChannelStatus>("idle");
+  const [participants, setParticipants] = useState<PresentParticipant[]>([]);
+  const [partnerEverJoined, setPartnerEverJoined] = useState(false);
+  const [selectedMode, setSelectedMode] = useState<RoomMode | null>(initialMode);
+  const [lastNotice, setLastNotice] = useState<PresenceEventNotice | null>(null);
+
+  const channelRef = useRef<RealtimeChannel | null>(null);
+  const partnerConnectedRef = useRef(false);
+  const joinedAtRef = useRef<string>(new Date().toISOString());
+  const cameraReadyRef = useRef<boolean>(false);
+  const listenersRef = useRef<Map<string, Set<BroadcastHandler>>>(new Map());
+
+  // Sync initialMode when entering a room that already has a saved mode
+  useEffect(() => {
+    setSelectedMode(initialMode);
+  }, [initialMode, roomCode]);
+
+  const disconnect = useCallback(async () => {
+    const channel = channelRef.current;
+    channelRef.current = null;
+    if (!channel) return;
+
+    try {
+      await channel.untrack();
+    } catch {
+      // Ignore untrack failures if already disconnected
+    }
+
+    try {
+      const supabase = getSupabaseBrowserClient();
+      await supabase.removeChannel(channel);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!roomCode || !participantId || !slot) {
+      setChannelStatus("idle");
+      setParticipants([]);
+      setPartnerEverJoined(false);
+      setLastNotice(null);
+      partnerConnectedRef.current = false;
+      cameraReadyRef.current = false;
+      return;
+    }
+
+    if (!isSupabaseBrowserConfigured()) {
+      setChannelStatus("error");
+      return;
+    }
+
+    let cancelled = false;
+    const supabase = getSupabaseBrowserClient();
+    const channelName = getRoomChannelName(roomCode);
+    joinedAtRef.current = new Date().toISOString();
+
+    setChannelStatus("connecting");
+    setParticipants([]);
+    setPartnerEverJoined(false);
+    setLastNotice(null);
+    partnerConnectedRef.current = false;
+
+    // `broadcast.self: true` delivers synced events (like shoot countdown triggers)
+    // through the Realtime server to BOTH clients at the same moment.
+    const channel = supabase.channel(channelName, {
+      config: {
+        presence: { key: participantId },
+        broadcast: { self: true },
+      },
+    });
+    channelRef.current = channel;
+
+    const syncPresence = () => {
+      if (cancelled) return;
+      const state = channel.presenceState<Record<string, unknown>>();
+      const list = parsePresenceEntries(state);
+      setParticipants(list);
+
+      const partnerNowPresent = list.some(
+        (entry) => entry.participantId !== participantId,
+      );
+
+      if (partnerNowPresent && !partnerConnectedRef.current) {
+        partnerConnectedRef.current = true;
+        setPartnerEverJoined(true);
+        setLastNotice({
+          type: "partner_joined",
+          message: "Your partner connected to the booth!",
+          timestamp: Date.now(),
+        });
+      } else if (!partnerNowPresent && partnerConnectedRef.current) {
+        partnerConnectedRef.current = false;
+        setLastNotice({
+          type: "partner_left",
+          message: "Your partner disconnected from the booth.",
+          timestamp: Date.now(),
+        });
+      }
+    };
+
+    channel
+      .on("presence", { event: "sync" }, syncPresence)
+      .on("presence", { event: "join" }, syncPresence)
+      .on("presence", { event: "leave" }, syncPresence)
+      .on("broadcast", { event: "mode_selected" }, ({ payload }) => {
+        if (cancelled) return;
+        const mode = (payload as { mode?: unknown } | null)?.mode;
+        if (mode === "standard" || mode === "couple" || mode === null) {
+          setSelectedMode(mode);
+        }
+      });
+
+    for (const eventName of STANDARD_BROADCAST_EVENTS) {
+      channel.on("broadcast", { event: eventName }, ({ payload }) => {
+        if (cancelled) return;
+        const handlers = listenersRef.current.get(eventName);
+        if (!handlers) return;
+        const safePayload =
+          payload && typeof payload === "object"
+            ? (payload as Record<string, unknown>)
+            : {};
+        for (const handler of handlers) {
+          handler(safePayload);
+        }
+      });
+    }
+
+    channel.subscribe(async (status) => {
+      if (cancelled) return;
+
+      if (status === "SUBSCRIBED") {
+        setChannelStatus("connected");
+        try {
+          await channel.track({
+            participantId,
+            slot,
+            joinedAt: joinedAtRef.current,
+            cameraReady: cameraReadyRef.current,
+          });
+        } catch (err) {
+          console.error("[WebBooth] Presence track error:", err);
+        }
+      } else if (status === "CLOSED" || status === "TIMED_OUT") {
+        setChannelStatus("disconnected");
+        setLastNotice({
+          type: "self_disconnected",
+          message: "Connection interrupted. Attempting to reconnect…",
+          timestamp: Date.now(),
+        });
+      } else if (status === "CHANNEL_ERROR") {
+        setChannelStatus("error");
+        setLastNotice({
+          type: "self_disconnected",
+          message:
+            "Realtime connection error. Check your network or Supabase Realtime settings.",
+          timestamp: Date.now(),
+        });
+      }
+    });
+
+    const handlePageHide = () => {
+      void channel.untrack();
+    };
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pagehide", handlePageHide);
+      if (channelRef.current === channel) {
+        channelRef.current = null;
+      }
+      void channel.untrack().finally(() => {
+        void supabase.removeChannel(channel);
+      });
+    };
+  }, [roomCode, participantId, slot]);
+
+  const broadcastMode = useCallback(async (mode: RoomMode | null) => {
+    setSelectedMode(mode);
+    const channel = channelRef.current;
+    if (!channel) return;
+    try {
+      await channel.send({
+        type: "broadcast",
+        event: "mode_selected",
+        payload: { mode },
+      });
+    } catch {
+      // Server persistence already stores the mode as source of truth
+    }
+  }, []);
+
+  const setCameraReady = useCallback(
+    async (ready: boolean) => {
+      cameraReadyRef.current = ready;
+      const channel = channelRef.current;
+      if (!channel || !participantId || !slot) return;
+      try {
+        await channel.track({
+          participantId,
+          slot,
+          joinedAt: joinedAtRef.current,
+          cameraReady: ready,
+        });
+      } catch {
+        // Presence will re-track on next subscribe if disconnected
+      }
+    },
+    [participantId, slot],
+  );
+
+  const sendEvent = useCallback(
+    async (event: string, payload: Record<string, unknown>) => {
+      const channel = channelRef.current;
+      if (!channel) return;
+      try {
+        await channel.send({
+          type: "broadcast",
+          event,
+          payload,
+        });
+      } catch (err) {
+        console.error(`[WebBooth] Broadcast "${event}" error:`, err);
+      }
+    },
+    [],
+  );
+
+  const subscribeEvent = useCallback(
+    (event: string, handler: BroadcastHandler) => {
+      let set = listenersRef.current.get(event);
+      if (!set) {
+        set = new Set();
+        listenersRef.current.set(event, set);
+      }
+      set.add(handler);
+      return () => {
+        set?.delete(handler);
+      };
+    },
+    [],
+  );
+
+  const partnerEntry = participantId
+    ? participants.find((p) => p.participantId !== participantId)
+    : undefined;
+  const partnerPresent = Boolean(partnerEntry);
+  const partnerCameraReady = Boolean(partnerEntry?.cameraReady);
+
+  const partnerStatus: PartnerStatus = partnerPresent
+    ? "connected"
+    : partnerEverJoined
+      ? "disconnected"
+      : "waiting";
+
+  const presentCount = Math.min(2, participants.length);
+  const bothConnected = channelStatus === "connected" && partnerPresent;
+
+  return {
+    channelStatus,
+    partnerStatus,
+    partnerCameraReady,
+    participants,
+    presentCount,
+    bothConnected,
+    selectedMode,
+    lastNotice,
+    broadcastMode,
+    setCameraReady,
+    sendEvent,
+    subscribeEvent,
+    disconnect,
+  };
+}
