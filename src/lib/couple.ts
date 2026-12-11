@@ -3,6 +3,8 @@ import type { RoomSlot } from "./rooms.ts";
 
 export const COUPLE_TOTAL_POSES = 4;
 export const COUPLE_TOTAL_SHOTS = 8;
+export const COUPLE_POLL_INTERVAL_MS = 2_500;
+export const COUPLE_REVEAL_TIMEOUT_MS = 20_000;
 
 export type CoupleSessionStatus = "in_progress" | "completed";
 
@@ -146,4 +148,52 @@ export function selectSignableCoupleShots(
     shotsToSign: shots.filter((s) => s.slot === callerSlot),
     partnerTakenPoses,
   };
+}
+
+/**
+ * Determines whether CoupleBooth should actively poll `/api/rooms/couple/state`
+ * so the client never depends solely on a single Realtime broadcast.
+ */
+export function shouldPollCoupleState(params: {
+  sessionStatus: CoupleSessionStatus | null;
+  currentTurnSlot: RoomSlot | null;
+  callerSlot: RoomSlot;
+  hasRevealUrls: boolean;
+  hasStripPreview: boolean;
+  isCapturing: boolean;
+}): boolean {
+  if (params.isCapturing) return false;
+  if (!params.sessionStatus) return true;
+  if (params.sessionStatus === "in_progress") {
+    // Poll while waiting for the partner's turn to finish
+    return params.currentTurnSlot !== params.callerSlot;
+  }
+  // Completed: keep polling only if signed reveal URLs aren't present yet and strip isn't built
+  return !params.hasRevealUrls && !params.hasStripPreview;
+}
+
+/**
+ * Races a promise against a deadline so reveal/network calls can never hang forever.
+ */
+export function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }

@@ -6,6 +6,8 @@ import {
   computeCoupleTurn,
   hasAllEightCoupleShots,
   selectSignableCoupleShots,
+  shouldPollCoupleState,
+  withTimeout,
   type RawCoupleShotRecord,
 } from "../src/lib/couple.ts";
 
@@ -104,5 +106,75 @@ describe("Couple mode hidden-until-reveal security gate", () => {
       buildCoupleStripPath("r1", "s1"),
       "rooms/r1/couple/s1/strip.png",
     );
+  });
+});
+
+describe("Couple mode polling & timeout resilience", () => {
+  it("polls while waiting for partner turn or missing reveal URLs, and stops once strip is revealed", () => {
+    // Waiting on partner's turn -> poll
+    assert.equal(
+      shouldPollCoupleState({
+        sessionStatus: "in_progress",
+        currentTurnSlot: 2,
+        callerSlot: 1,
+        hasRevealUrls: false,
+        hasStripPreview: false,
+        isCapturing: false,
+      }),
+      true,
+    );
+
+    // Own turn -> no polling needed
+    assert.equal(
+      shouldPollCoupleState({
+        sessionStatus: "in_progress",
+        currentTurnSlot: 1,
+        callerSlot: 1,
+        hasRevealUrls: false,
+        hasStripPreview: false,
+        isCapturing: false,
+      }),
+      false,
+    );
+
+    // Completed without reveal URLs yet -> poll
+    assert.equal(
+      shouldPollCoupleState({
+        sessionStatus: "completed",
+        currentTurnSlot: null,
+        callerSlot: 1,
+        hasRevealUrls: false,
+        hasStripPreview: false,
+        isCapturing: false,
+      }),
+      true,
+    );
+
+    // Completed with strip revealed -> stop polling
+    assert.equal(
+      shouldPollCoupleState({
+        sessionStatus: "completed",
+        currentTurnSlot: null,
+        callerSlot: 2,
+        hasRevealUrls: true,
+        hasStripPreview: true,
+        isCapturing: false,
+      }),
+      false,
+    );
+  });
+
+  it("rejects with timeout message when reveal stalls", async () => {
+    await assert.rejects(
+      withTimeout(
+        new Promise((resolve) => setTimeout(resolve, 200)),
+        20,
+        "Timed out revealing strip",
+      ),
+      /Timed out revealing strip/,
+    );
+
+    const fast = await withTimeout(Promise.resolve("ok"), 200, "Never fires");
+    assert.equal(fast, "ok");
   });
 });
