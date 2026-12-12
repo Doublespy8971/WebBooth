@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BroadcastHandler, ChannelStatus } from "@/hooks/useRoomPresence";
 import type { RoomSlot } from "@/lib/rooms";
+import { computeCenterCrop } from "@/lib/strip";
 import { buildIceServers, hasTurnConfigured } from "@/lib/webrtc";
 
 export type WebRtcStatus =
@@ -15,6 +16,7 @@ export type WebRtcStatus =
 interface UseWebRtcVideoParams {
   enabled: boolean;
   localStream: MediaStream | null;
+  getLocalVideoElement: () => HTMLVideoElement | null;
   participantId: string;
   slot: RoomSlot;
   bothConnected: boolean;
@@ -25,25 +27,40 @@ interface UseWebRtcVideoParams {
 
 export interface UseWebRtcVideoResult {
   remoteStream: MediaStream | null;
+  /** True once the remote WebRTC <video> has actually decoded non-empty frames (videoWidth > 0). */
+  remoteVideoReady: boolean;
   remoteVideoRef: (node: HTMLVideoElement | null) => void;
   getRemoteVideoElement: () => HTMLVideoElement | null;
+  /** Automatic low-bandwidth JPEG preview relay over Realtime when P2P UDP is blocked (e.g. symmetric NAT without TURN). */
+  fallbackFrameUrl: string | null;
+  isRelayActive: boolean;
   rtcStatus: WebRtcStatus;
   rtcError: string | null;
   reconnect: () => void;
 }
 
-const CONNECT_TIMEOUT_MS = 16_000;
+const CONNECT_TIMEOUT_MS = 14_000;
+const RELAY_FALLBACK_DELAY_MS = 4_000;
+const RELAY_FRAME_INTERVAL_MS = 350; // ~3 fps, ~5 KB/frame
+const RELAY_WIDTH = 180;
+const RELAY_HEIGHT = 240;
 const DISCONNECT_GRACE_MS = 3_500;
-const READY_NUDGE_INTERVAL_MS = 2_500;
+const READY_NUDGE_INTERVAL_MS = 2_200;
 
 function generateConnectionId(): string {
-  if (typeof window !== "undefined" && typeof window.crypto?.randomUUID === "function") {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.crypto?.randomUUID === "function"
+  ) {
     return window.crypto.randomUUID();
   }
   return `rtc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function getClientIceServers(): { iceServers: RTCIceServer[]; turnConfigured: boolean } {
+function getClientIceServers(): {
+  iceServers: RTCIceServer[];
+  turnConfigured: boolean;
+} {
   const env = {
     NEXT_PUBLIC_TURN_URL: process.env.NEXT_PUBLIC_TURN_URL,
     NEXT_PUBLIC_TURN_USERNAME: process.env.NEXT_PUBLIC_TURN_USERNAME,
@@ -56,16 +73,18 @@ function getClientIceServers(): { iceServers: RTCIceServer[]; turnConfigured: bo
 }
 
 /**
- * Peer-to-peer WebRTC video-only hook using Supabase Realtime Broadcast for signaling.
+ * Peer-to-peer WebRTC video-only hook using Supabase Realtime Broadcast for signaling,
+ * with an automatic Realtime preview relay fallback when strict NATs/firewalls block P2P UDP.
  *
- * - Slot 1 acts as deterministic offerer; Slot 2 acts as answerer (zero glare).
+ * - Slot 1 = Offerer; Slot 2 = Answerer (calls setRemoteDescription BEFORE attaching local track
+ *   to avoid mismatched transceivers across Chrome & Safari).
+ * - Renegotiates automatically when a user grants camera permission after initial signaling.
  * - STUN is enabled by default with optional TURN via NEXT_PUBLIC_TURN_* env vars.
- * - Handles page refreshes, track swaps, ICE candidate buffering, automatic reconnect,
- *   and surfaces a clear error message + manual reconnect if P2P cannot be established.
  */
 export function useWebRtcVideo({
   enabled,
   localStream,
+  getLocalVideoElement,
   participantId,
   slot,
   bothConnected,
@@ -74,17 +93,24 @@ export function useWebRtcVideo({
   subscribeEvent,
 }: UseWebRtcVideoParams): UseWebRtcVideoResult {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteVideoReady, setRemoteVideoReady] = useState(false);
+  const [fallbackFrameUrl, setFallbackFrameUrl] = useState<string | null>(null);
+  const [isRelayActive, setIsRelayActive] = useState(false);
   const [rtcStatus, setRtcStatus] = useState<WebRtcStatus>("idle");
   const [rtcError, setRtcError] = useState<string | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const connectionIdRef = useRef<string | null>(null);
+  const sentVideoTrackRef = useRef<boolean>(false);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const localStreamRef = useRef<MediaStream | null>(localStream);
   const remoteStreamRef = useRef<MediaStream | null>(null);
+  const remoteVideoReadyRef = useRef<boolean>(false);
   const remoteVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const videoCleanupRef = useRef<(() => void) | null>(null);
   const connectTimerRef = useRef<number | null>(null);
   const disconnectTimerRef = useRef<number | null>(null);
+  const relayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rtcStatusRef = useRef<WebRtcStatus>("idle");
   const mountedRef = useRef(true);
 
@@ -105,28 +131,64 @@ export function useWebRtcVideo({
 
   const attachRemoteToVideo = useCallback(
     async (video: HTMLVideoElement, stream: MediaStream | null) => {
+      if (videoCleanupRef.current) {
+        videoCleanupRef.current();
+        videoCleanupRef.current = null;
+      }
+
       if (!stream) {
         video.srcObject = null;
         return;
       }
+
+      const markReadyIfHasPixels = () => {
+        if (
+          mountedRef.current &&
+          video.videoWidth > 0 &&
+          video.videoHeight > 0 &&
+          remoteStreamRef.current === stream
+        ) {
+          remoteVideoReadyRef.current = true;
+          setRemoteVideoReady(true);
+          setFallbackFrameUrl(null);
+          setIsRelayActive(false);
+        }
+      };
+
+      video.addEventListener("loadeddata", markReadyIfHasPixels);
+      video.addEventListener("playing", markReadyIfHasPixels);
+      video.addEventListener("resize", markReadyIfHasPixels);
+      videoCleanupRef.current = () => {
+        video.removeEventListener("loadeddata", markReadyIfHasPixels);
+        video.removeEventListener("playing", markReadyIfHasPixels);
+        video.removeEventListener("resize", markReadyIfHasPixels);
+      };
+
+      video.defaultMuted = true;
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.setAttribute("playsinline", "true");
+      video.setAttribute("webkit-playsinline", "true");
       if (video.srcObject !== stream) {
         video.srcObject = stream;
       }
-      video.muted = true;
-      video.playsInline = true;
-      video.setAttribute("playsinline", "true");
-      video.setAttribute("webkit-playsinline", "true");
       try {
         await video.play();
       } catch {
-        // Ignore transient autoplay promises on video element swap
+        // Ignore transient autoplay errors during frame transitions
       }
+      markReadyIfHasPixels();
     },
     [],
   );
 
   const remoteVideoRef = useCallback(
     (node: HTMLVideoElement | null) => {
+      if (!node && videoCleanupRef.current) {
+        videoCleanupRef.current();
+        videoCleanupRef.current = null;
+      }
       remoteVideoElRef.current = node;
       if (node && remoteStreamRef.current) {
         void attachRemoteToVideo(node, remoteStreamRef.current);
@@ -142,6 +204,7 @@ export function useWebRtcVideo({
     const pc = pcRef.current;
     pcRef.current = null;
     connectionIdRef.current = null;
+    sentVideoTrackRef.current = false;
     pendingCandidatesRef.current = [];
     if (pc) {
       pc.onicecandidate = null;
@@ -155,8 +218,14 @@ export function useWebRtcVideo({
       }
     }
     remoteStreamRef.current = null;
+    remoteVideoReadyRef.current = false;
+    if (videoCleanupRef.current) {
+      videoCleanupRef.current();
+      videoCleanupRef.current = null;
+    }
     if (mountedRef.current) {
       setRemoteStream(null);
+      setRemoteVideoReady(false);
     }
   }, [clearTimers]);
 
@@ -169,16 +238,19 @@ export function useWebRtcVideo({
       setRtcError(
         reason ??
           (turnConfigured
-            ? "Could not establish live video with your friend. Tap Reconnect video to retry — photos still capture locally at full quality."
-            : "Live video could not connect directly on this network (a TURN server may be needed). Tap Reconnect video to retry — your photos still capture locally at full quality."),
+            ? "Direct P2P video couldn't connect — switched to live preview relay. Photos still capture locally at full quality."
+            : "Direct P2P video is blocked on this network (a TURN server enables full 30fps P2P). Showing live preview relay — photos still capture locally at full quality."),
       );
     },
     [clearTimers],
   );
 
   const createPeerConnection = useCallback(
-    (connId: string): RTCPeerConnection | null => {
-      if (typeof window === "undefined" || typeof RTCPeerConnection === "undefined") {
+    (connId: string, attachLocalImmediately: boolean): RTCPeerConnection | null => {
+      if (
+        typeof window === "undefined" ||
+        typeof RTCPeerConnection === "undefined"
+      ) {
         failConnection("This browser does not support WebRTC live video.");
         return null;
       }
@@ -190,14 +262,19 @@ export function useWebRtcVideo({
       pcRef.current = pc;
       connectionIdRef.current = connId;
       pendingCandidatesRef.current = [];
+      sentVideoTrackRef.current = false;
 
-      // Attach video-only track (or sendrecv video transceiver if camera isn't ready yet)
-      const stream = localStreamRef.current;
-      const videoTrack = stream?.getVideoTracks()[0];
-      if (stream && videoTrack) {
-        pc.addTrack(videoTrack, stream);
-      } else {
-        pc.addTransceiver("video", { direction: "sendrecv" });
+      // Offerer attaches local video (or sendrecv transceiver) before createOffer.
+      // Answerer attaches local video AFTER setRemoteDescription(offer) so transceivers match 1:1.
+      if (attachLocalImmediately) {
+        const stream = localStreamRef.current;
+        const videoTrack = stream?.getVideoTracks()[0];
+        if (stream && videoTrack) {
+          pc.addTrack(videoTrack, stream);
+          sentVideoTrackRef.current = true;
+        } else {
+          pc.addTransceiver("video", { direction: "sendrecv" });
+        }
       }
 
       pc.onicecandidate = (event) => {
@@ -268,7 +345,6 @@ export function useWebRtcVideo({
       pc.oniceconnectionstatechange = handleStateChange;
       pc.onconnectionstatechange = handleStateChange;
 
-      // Guard against hanging in "connecting" forever behind symmetric NATs
       connectTimerRef.current = window.setTimeout(() => {
         if (
           pcRef.current === pc &&
@@ -311,7 +387,7 @@ export function useWebRtcVideo({
     setRtcStatus("connecting");
     setRtcError(null);
 
-    const pc = createPeerConnection(connId);
+    const pc = createPeerConnection(connId, true);
     if (!pc) return;
 
     try {
@@ -331,12 +407,23 @@ export function useWebRtcVideo({
     } catch (err) {
       console.error("[DuoBooth WebRTC] Offer error:", err);
       if (pcRef.current === pc) {
-        failConnection("Could not start live video call. Tap Reconnect video to retry.");
+        failConnection(
+          "Could not start direct P2P video. Using live preview relay — tap Reconnect video to retry.",
+        );
       }
     }
-  }, [enabled, bothConnected, slot, createPeerConnection, sendEvent, participantId, failConnection]);
+  }, [
+    enabled,
+    bothConnected,
+    slot,
+    createPeerConnection,
+    sendEvent,
+    participantId,
+    failConnection,
+  ]);
 
-  // Keep localStream ref synced and hot-swap the outgoing video track if camera finishes after P2P setup
+  // Keep localStream ref synced. If the camera was granted AFTER initial signaling,
+  // attach it via replaceTrack AND trigger a clean renegotiation so both peers definitely sendrecv!
   useEffect(() => {
     localStreamRef.current = localStream;
     const pc = pcRef.current;
@@ -346,17 +433,36 @@ export function useWebRtcVideo({
       return;
     }
 
-    const videoSender = pc
-      .getSenders()
-      .find((sender) => sender.track?.kind === "video" || !sender.track);
+    const videoTransceiver = pc
+      .getTransceivers()
+      .find(
+        (t) =>
+          t.sender.track?.kind === "video" ||
+          t.receiver.track?.kind === "video",
+      );
 
-    if (videoSender) {
-      void videoSender.replaceTrack(videoTrack).catch(() => {
-        // Fall back to fresh negotiation if replaceTrack fails
-        void sendEvent("rtc_restart", { fromParticipantId: participantId });
-      });
+    if (videoTransceiver) {
+      if (videoTransceiver.direction !== "sendrecv") {
+        videoTransceiver.direction = "sendrecv";
+      }
+      void videoTransceiver.sender
+        .replaceTrack(videoTrack)
+        .then(() => {
+          const hadSentBefore = sentVideoTrackRef.current;
+          sentVideoTrackRef.current = true;
+          // If this peer originally negotiated without a track, renegotiate cleanly so
+          // the remote browser's ontrack fires reliably (especially on Safari/iOS).
+          if (!hadSentBefore && enabled && bothConnected) {
+            void sendEvent("rtc_restart", { fromParticipantId: participantId });
+          }
+        })
+        .catch(() => {
+          void sendEvent("rtc_restart", { fromParticipantId: participantId });
+        });
+    } else if (enabled && bothConnected) {
+      void sendEvent("rtc_restart", { fromParticipantId: participantId });
     }
-  }, [localStream, sendEvent, participantId]);
+  }, [localStream, enabled, bothConnected, sendEvent, participantId]);
 
   // Subscribe to WebRTC signaling messages on Supabase Realtime Broadcast
   useEffect(() => {
@@ -364,6 +470,8 @@ export function useWebRtcVideo({
       closePeerConnection();
       setRtcStatus("idle");
       setRtcError(null);
+      setFallbackFrameUrl(null);
+      setIsRelayActive(false);
       return;
     }
 
@@ -374,7 +482,6 @@ export function useWebRtcVideo({
           : null;
       if (!fromId || fromId === participantId) return;
 
-      // Slot 1 responds to Slot 2's readiness by creating a fresh offer
       if (slot === 1) {
         void initiateOffer();
       }
@@ -398,19 +505,45 @@ export function useWebRtcVideo({
         typeof payload.connectionId === "string" ? payload.connectionId : null;
       const sdp = payload.sdp as RTCSessionDescriptionInit | undefined;
 
-      if (!fromId || fromId === participantId || !connId || !sdp || slot !== 2) {
+      if (
+        !fromId ||
+        fromId === participantId ||
+        !connId ||
+        !sdp ||
+        slot !== 2
+      ) {
         return;
       }
 
       setRtcStatus("connecting");
       setRtcError(null);
 
-      const pc = createPeerConnection(connId);
+      // Answerer: create PC WITHOUT pre-adding transceivers, apply remote offer FIRST,
+      // then attach local video track onto the exact offered video transceiver.
+      const pc = createPeerConnection(connId, false);
       if (!pc) return;
 
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
         if (pcRef.current !== pc) return;
+
+        const stream = localStreamRef.current;
+        const videoTrack = stream?.getVideoTracks()[0];
+        const offeredVideoTransceiver = pc
+          .getTransceivers()
+          .find((t) => t.receiver.track?.kind === "video");
+
+        if (offeredVideoTransceiver) {
+          offeredVideoTransceiver.direction = "sendrecv";
+          if (videoTrack) {
+            await offeredVideoTransceiver.sender.replaceTrack(videoTrack);
+            sentVideoTrackRef.current = true;
+          }
+        } else if (stream && videoTrack) {
+          pc.addTrack(videoTrack, stream);
+          sentVideoTrackRef.current = true;
+        }
+
         await flushPendingCandidates(pc);
 
         const answer = await pc.createAnswer();
@@ -426,7 +559,9 @@ export function useWebRtcVideo({
       } catch (err) {
         console.error("[DuoBooth WebRTC] Answer error:", err);
         if (pcRef.current === pc) {
-          failConnection("Could not answer live video connection. Tap Reconnect video to retry.");
+          failConnection(
+            "Could not answer direct P2P video. Using live preview relay — tap Reconnect video to retry.",
+          );
         }
       }
     });
@@ -495,7 +630,26 @@ export function useWebRtcVideo({
       },
     );
 
-    // Announce readiness immediately so either mount order (Host first or Guest first) connects
+    // Receive live preview fallback frames whenever P2P isn't connected
+    const unsubPreviewFrame = subscribeEvent("rtc_preview_frame", (payload) => {
+      const fromId =
+        typeof payload.fromParticipantId === "string"
+          ? payload.fromParticipantId
+          : null;
+      const dataUrl =
+        typeof payload.dataUrl === "string" ? payload.dataUrl : null;
+      if (!fromId || fromId === participantId || !dataUrl) return;
+      if (!dataUrl.startsWith("data:image/jpeg;base64,")) return;
+
+      // Ignore relay frames once direct WebRTC P2P is connected and actually painting video frames
+      if (rtcStatusRef.current === "connected" && remoteVideoReadyRef.current) {
+        return;
+      }
+      setFallbackFrameUrl(dataUrl);
+      setIsRelayActive(true);
+    });
+
+    // Announce readiness immediately so either mount order connects cleanly
     setRtcStatus("connecting");
     setRtcError(null);
     void sendEvent("rtc_ready", {
@@ -503,7 +657,6 @@ export function useWebRtcVideo({
       fromSlot: slot,
     });
 
-    // If Slot 2 hasn't received an offer yet (e.g. Slot 1 was still mounting/refreshing), nudge gently
     let nudgeCount = 0;
     const nudgeInterval: number | null =
       slot === 2
@@ -536,6 +689,7 @@ export function useWebRtcVideo({
       unsubOffer();
       unsubAnswer();
       unsubCandidate();
+      unsubPreviewFrame();
       closePeerConnection();
     };
   }, [
@@ -552,13 +706,95 @@ export function useWebRtcVideo({
     closePeerConnection,
   ]);
 
+  // Automatic Realtime preview relay sender: only runs if WebRTC P2P hasn't delivered
+  // live video frames after RELAY_FALLBACK_DELAY_MS (or failed/reconnecting), stopping immediately once P2P plays.
+  const shouldSendRelay =
+    enabled &&
+    bothConnected &&
+    channelStatus === "connected" &&
+    Boolean(localStream) &&
+    !(rtcStatus === "connected" && remoteVideoReady);
+
+  useEffect(() => {
+    if (!shouldSendRelay) return;
+
+    let intervalId: number | null = null;
+    const delayMs =
+      rtcStatus === "failed" || rtcStatus === "reconnecting"
+        ? 200
+        : RELAY_FALLBACK_DELAY_MS;
+
+    const startTimer = window.setTimeout(() => {
+      intervalId = window.setInterval(() => {
+        if (rtcStatusRef.current === "connected" && remoteVideoReadyRef.current) {
+          return;
+        }
+        const video = getLocalVideoElement();
+        if (!video || !video.videoWidth || !video.videoHeight) return;
+
+        let canvas = relayCanvasRef.current;
+        if (!canvas) {
+          canvas = document.createElement("canvas");
+          canvas.width = RELAY_WIDTH;
+          canvas.height = RELAY_HEIGHT;
+          relayCanvasRef.current = canvas;
+        }
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        const { sx, sy, sw, sh } = computeCenterCrop(
+          video.videoWidth,
+          video.videoHeight,
+          RELAY_WIDTH,
+          RELAY_HEIGHT,
+        );
+
+        ctx.save();
+        ctx.translate(RELAY_WIDTH, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(
+          video,
+          sx,
+          sy,
+          sw,
+          sh,
+          0,
+          0,
+          RELAY_WIDTH,
+          RELAY_HEIGHT,
+        );
+        ctx.restore();
+
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.5);
+        void sendEvent("rtc_preview_frame", {
+          fromParticipantId: participantId,
+          dataUrl,
+        });
+      }, RELAY_FRAME_INTERVAL_MS);
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(startTimer);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+    };
+  }, [
+    shouldSendRelay,
+    rtcStatus,
+    getLocalVideoElement,
+    sendEvent,
+    participantId,
+  ]);
+
   // Trigger clean renegotiation if Realtime reconnects while video is degraded/failed
   useEffect(() => {
     if (
       enabled &&
       bothConnected &&
       channelStatus === "connected" &&
-      (rtcStatusRef.current === "reconnecting" || rtcStatusRef.current === "failed")
+      (rtcStatusRef.current === "reconnecting" ||
+        rtcStatusRef.current === "failed")
     ) {
       void sendEvent("rtc_restart", { fromParticipantId: participantId });
     }
@@ -581,8 +817,11 @@ export function useWebRtcVideo({
 
   return {
     remoteStream,
+    remoteVideoReady,
     remoteVideoRef,
     getRemoteVideoElement,
+    fallbackFrameUrl,
+    isRelayActive,
     rtcStatus,
     rtcError,
     reconnect,

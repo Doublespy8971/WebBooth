@@ -165,17 +165,20 @@ export function StandardBooth({
 
   const [boothError, setBoothError] = useState<string | null>(null);
 
-  // Live WebRTC peer-to-peer video (video only, STUN + optional TURN)
+  // Live WebRTC peer-to-peer video (video only, STUN + optional TURN, with automatic Realtime relay fallback)
   const {
-    remoteStream,
+    remoteVideoReady,
     remoteVideoRef,
     getRemoteVideoElement,
+    fallbackFrameUrl,
+    isRelayActive,
     rtcStatus,
     rtcError,
     reconnect: reconnectVideo,
   } = useWebRtcVideo({
     enabled: phase !== "result",
     localStream,
+    getLocalVideoElement: getVideoElement,
     participantId,
     slot,
     bothConnected,
@@ -183,6 +186,11 @@ export function StandardBooth({
     sendEvent,
     subscribeEvent,
   });
+
+  const fallbackFrameRef = useRef<string | null>(null);
+  useEffect(() => {
+    fallbackFrameRef.current = fallbackFrameUrl;
+  }, [fallbackFrameUrl]);
 
   // Refs to coordinate async shoot timers without stale closures
   const activeSessionRef = useRef<string | null>(null);
@@ -516,6 +524,13 @@ export function StandardBooth({
           next[poseIndex - 1] = friendThumbUrl;
           return next;
         });
+      } else if (fallbackFrameRef.current) {
+        const relaySnap = fallbackFrameRef.current;
+        setFriendFrozenFrames((prev) => {
+          const next = [...prev];
+          next[poseIndex - 1] = relaySnap;
+          return next;
+        });
       }
 
       setCapturedPoseCount(poseIndex);
@@ -788,8 +803,11 @@ export function StandardBooth({
     void sendEvent("standard_filter", { filter: filterId });
   };
 
+  const isFriendCameraReady =
+    partnerCameraReady || remoteVideoReady || Boolean(fallbackFrameUrl);
+
   const handleStartShoot = () => {
-    if (!bothConnected || cameraStatus !== "ready" || !partnerCameraReady) {
+    if (!bothConnected || cameraStatus !== "ready" || !isFriendCameraReady) {
       return;
     }
     setBoothError(null);
@@ -839,7 +857,7 @@ export function StandardBooth({
     phase === "ready" &&
     bothConnected &&
     cameraStatus === "ready" &&
-    partnerCameraReady;
+    isFriendCameraReady;
 
   // Frame index currently showing live video (0..3), or -1 when all 4 are frozen/done
   const activeFrameIndex =
@@ -938,7 +956,9 @@ export function StandardBooth({
         );
       }
 
-      // Friend's live WebRTC video half (same synced filter!)
+      // Friend's live WebRTC video half (or automatic Realtime relay preview if P2P UDP is blocked)
+      const showRelayImg = !remoteVideoReady && Boolean(fallbackFrameUrl);
+
       return (
         <div className="relative h-full w-full bg-[#2b1f25]">
           <video
@@ -948,7 +968,7 @@ export function StandardBooth({
             muted
             data-testid="remote-live-video"
             className={`h-full w-full object-cover transition-opacity duration-200 ${
-              remoteStream ? "opacity-100" : "opacity-0"
+              remoteVideoReady ? "opacity-100" : "opacity-0"
             }`}
             style={{
               transform: "scaleX(-1)",
@@ -956,7 +976,22 @@ export function StandardBooth({
               WebkitFilter: activeFilterDef.cssFilter,
             }}
           />
-          {remoteStream && activeFilterDef.previewOverlay && (
+
+          {showRelayImg && fallbackFrameUrl && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={fallbackFrameUrl}
+              alt="Friend live camera preview"
+              data-testid="remote-relay-preview"
+              className="absolute inset-0 h-full w-full object-cover"
+              style={{
+                filter: activeFilterDef.cssFilter,
+                WebkitFilter: activeFilterDef.cssFilter,
+              }}
+            />
+          )}
+
+          {(remoteVideoReady || showRelayImg) && activeFilterDef.previewOverlay && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
@@ -964,7 +999,7 @@ export function StandardBooth({
             />
           )}
 
-          {!remoteStream && (
+          {!remoteVideoReady && !showRelayImg && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-2.5 text-center text-white">
               {rtcStatus === "failed" ? (
                 <>
@@ -1031,27 +1066,33 @@ export function StandardBooth({
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
-              rtcStatus === "connected" && remoteStream
+              rtcStatus === "connected" && remoteVideoReady
                 ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
-                : rtcStatus === "failed"
-                  ? "bg-rose-50 text-rose-800 ring-1 ring-rose-200"
-                  : "bg-white/90 text-[#6e5a63] ring-1 ring-[#eed2dc]"
+                : isRelayActive && fallbackFrameUrl
+                  ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+                  : rtcStatus === "failed"
+                    ? "bg-rose-50 text-rose-800 ring-1 ring-rose-200"
+                    : "bg-white/90 text-[#6e5a63] ring-1 ring-[#eed2dc]"
             }`}
           >
-            {rtcStatus === "connected" && remoteStream ? (
+            {rtcStatus === "connected" && remoteVideoReady ? (
               <Video className="h-3.5 w-3.5 text-emerald-600" />
+            ) : isRelayActive && fallbackFrameUrl ? (
+              <Video className="h-3.5 w-3.5 text-amber-600" />
             ) : rtcStatus === "failed" ? (
               <VideoOff className="h-3.5 w-3.5 text-rose-600" />
             ) : (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#d94c70]" />
             )}
-            {rtcStatus === "connected" && remoteStream
+            {rtcStatus === "connected" && remoteVideoReady
               ? "Live video P2P"
-              : rtcStatus === "failed"
-                ? "Live video failed"
-                : rtcStatus === "reconnecting"
-                  ? "Reconnecting video…"
-                  : "Connecting video…"}
+              : isRelayActive && fallbackFrameUrl
+                ? "Live preview (relay)"
+                : rtcStatus === "failed"
+                  ? "Live video failed"
+                  : rtcStatus === "reconnecting"
+                    ? "Reconnecting video…"
+                    : "Connecting video…"}
           </span>
 
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs text-[#23191e] ring-1 ring-[#eed2dc]">
@@ -1165,13 +1206,13 @@ export function StandardBooth({
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
-                partnerCameraReady
+                isFriendCameraReady
                   ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
                   : "bg-white text-[#6e5a63] ring-1 ring-[#eed2dc]"
               }`}
             >
               <Camera className="h-3.5 w-3.5" />
-              Friend: {partnerCameraReady ? "Ready" : "Waiting…"}
+              Friend: {isFriendCameraReady ? "Ready" : "Waiting…"}
             </span>
           </div>
         </div>
@@ -1436,7 +1477,7 @@ export function StandardBooth({
                   <p className="text-center text-xs text-[#7a5d68]">
                     {cameraStatus !== "ready"
                       ? "Enable your camera to unlock the synced shoot."
-                      : !partnerCameraReady
+                      : !isFriendCameraReady
                         ? "Waiting for your friend to enable their camera…"
                         : "Waiting for both of you to be connected…"}
                   </p>
