@@ -125,6 +125,7 @@ const ROOM_BROADCAST_EVENTS = [
   "rtc_answer",
   "rtc_ice_candidate",
   "rtc_restart",
+  "rtc_preview_frame",
 ] as const;
 
 export function useRoomPresence({
