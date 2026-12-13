@@ -12,8 +12,14 @@ import {
   COMBINED_FRAME_HEIGHT,
   COMBINED_FRAME_WIDTH,
   computeCenterCrop,
+  computePoseIntervalMs,
+  DEFAULT_STANDARD_TIMER_SECONDS,
   HALF_FRAME_HEIGHT,
   HALF_FRAME_WIDTH,
+  isStandardTimerSeconds,
+  resolveStandardTimerSeconds,
+  STANDARD_POSE_TRANSITION_MS,
+  STANDARD_TIMER_OPTIONS,
   STRIP_HEIGHT,
   STRIP_WIDTH,
 } from "../src/lib/strip.ts";
@@ -101,5 +107,32 @@ describe("Vertical strip geometry & storage paths", () => {
       buildStripStoragePath("room-1", "sess-1"),
       "rooms/room-1/sessions/sess-1/strip.png",
     );
+  });
+});
+
+describe("Together (Standard) mode countdown timer options", () => {
+  it("exposes 3s, 5s, and 10s with 3s as the default", () => {
+    assert.deepEqual([...STANDARD_TIMER_OPTIONS], [3, 5, 10]);
+    assert.equal(DEFAULT_STANDARD_TIMER_SECONDS, 3);
+  });
+
+  it("validates allowed timer values and falls back cleanly on invalid inputs", () => {
+    assert.equal(isStandardTimerSeconds(3), true);
+    assert.equal(isStandardTimerSeconds(5), true);
+    assert.equal(isStandardTimerSeconds(10), true);
+    assert.equal(isStandardTimerSeconds(7), false);
+    assert.equal(isStandardTimerSeconds("5"), false);
+    assert.equal(isStandardTimerSeconds(null), false);
+
+    assert.equal(resolveStandardTimerSeconds(5), 5);
+    assert.equal(resolveStandardTimerSeconds(10), 10);
+    assert.equal(resolveStandardTimerSeconds(99), 3);
+    assert.equal(resolveStandardTimerSeconds(undefined, 5), 5);
+  });
+
+  it("scales pose interval duration with the chosen countdown timer", () => {
+    assert.equal(computePoseIntervalMs(3), 3000 + STANDARD_POSE_TRANSITION_MS);
+    assert.equal(computePoseIntervalMs(5), 5000 + STANDARD_POSE_TRANSITION_MS);
+    assert.equal(computePoseIntervalMs(10), 10000 + STANDARD_POSE_TRANSITION_MS);
   });
 });

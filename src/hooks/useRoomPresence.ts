@@ -108,6 +108,7 @@ function parsePresenceEntries(
 
 const ROOM_BROADCAST_EVENTS = [
   "standard_filter",
+  "standard_timer",
   "standard_shoot_start",
   "standard_pose_countdown",
   "standard_frame_uploaded",

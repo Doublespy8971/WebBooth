@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Share,
   Sparkles,
+  Timer,
   Video,
   VideoOff,
   X,
@@ -35,7 +36,13 @@ import type { RoomSlot } from "@/lib/rooms";
 import {
   captureFilteredFrameBlob,
   composeVerticalStrip,
+  computePoseIntervalMs,
+  DEFAULT_STANDARD_TIMER_SECONDS,
+  isStandardTimerSeconds,
+  resolveStandardTimerSeconds,
+  STANDARD_TIMER_OPTIONS,
   STANDARD_TOTAL_POSES,
+  type StandardTimerSeconds,
 } from "@/lib/strip";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -133,6 +140,9 @@ export function StandardBooth({
 
   const [phase, setPhase] = useState<BoothPhase>("ready");
   const [selectedFilter, setSelectedFilter] = useState<PhotoFilterId>("none");
+  const [selectedTimer, setSelectedTimer] = useState<StandardTimerSeconds>(
+    DEFAULT_STANDARD_TIMER_SECONDS,
+  );
   const [currentPose, setCurrentPose] = useState<number>(0);
   const [countdownValue, setCountdownValue] = useState<number | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
@@ -195,6 +205,9 @@ export function StandardBooth({
   // Refs to coordinate async shoot timers without stale closures
   const activeSessionRef = useRef<string | null>(null);
   const activeFilterRef = useRef<PhotoFilterId>("none");
+  const activeTimerRef = useRef<StandardTimerSeconds>(
+    DEFAULT_STANDARD_TIMER_SECONDS,
+  );
   const phaseRef = useRef<BoothPhase>("ready");
   const timersRef = useRef<number[]>([]);
   const rafRef = useRef<number | null>(null);
@@ -607,12 +620,24 @@ export function StandardBooth({
       }
     });
 
+    const unsubTimer = subscribeEvent("standard_timer", (payload) => {
+      if (phaseRef.current !== "ready") return;
+      if (isStandardTimerSeconds(payload.countdownSeconds)) {
+        setSelectedTimer(payload.countdownSeconds);
+        activeTimerRef.current = payload.countdownSeconds;
+      }
+    });
+
     const unsubShootStart = subscribeEvent("standard_shoot_start", (payload) => {
       const sessionId =
         typeof payload.sessionId === "string" ? payload.sessionId : null;
       const filter: PhotoFilterId = isPhotoFilterId(payload.filter)
         ? payload.filter
         : "none";
+      const countdownSeconds = resolveStandardTimerSeconds(
+        payload.countdownSeconds,
+        activeTimerRef.current,
+      );
       const initiatorId =
         typeof payload.initiatorId === "string" ? payload.initiatorId : null;
 
@@ -624,14 +649,16 @@ export function StandardBooth({
 
       activeSessionRef.current = sessionId;
       activeFilterRef.current = filter;
+      activeTimerRef.current = countdownSeconds;
       uploadPromisesRef.current = [];
       uploadedKeysRef.current.clear();
       assemblingStartedRef.current = false;
 
       setSelectedFilter(filter);
+      setSelectedTimer(countdownSeconds);
       setPhase("shooting");
       setCurrentPose(1);
-      setCountdownValue(3);
+      setCountdownValue(countdownSeconds);
       setMyFrozenFrames(Array(STANDARD_TOTAL_POSES).fill(null));
       setFriendFrozenFrames(Array(STANDARD_TOTAL_POSES).fill(null));
       setCapturedPoseCount(0);
@@ -644,18 +671,17 @@ export function StandardBooth({
       setBoothError(null);
 
       if (initiatorId === participantId) {
-        const COUNTDOWN_SECONDS = 3;
-        const POSE_INTERVAL_MS = COUNTDOWN_SECONDS * 1000 + 1150;
+        const poseIntervalMs = computePoseIntervalMs(countdownSeconds);
 
         for (let poseIndex = 1; poseIndex <= STANDARD_TOTAL_POSES; poseIndex++) {
-          const delay = 250 + (poseIndex - 1) * POSE_INTERVAL_MS;
+          const delay = 250 + (poseIndex - 1) * poseIntervalMs;
           scheduleTimeout(() => {
             if (activeSessionRef.current !== sessionId) return;
             void sendEvent("standard_pose_countdown", {
               sessionId,
               poseIndex,
               filter,
-              countdownSeconds: COUNTDOWN_SECONDS,
+              countdownSeconds,
             });
           }, delay);
         }
@@ -669,10 +695,10 @@ export function StandardBooth({
           typeof payload.sessionId === "string" ? payload.sessionId : null;
         const poseIndex =
           typeof payload.poseIndex === "number" ? payload.poseIndex : 0;
-        const countdownSeconds =
-          typeof payload.countdownSeconds === "number"
-            ? payload.countdownSeconds
-            : 3;
+        const countdownSeconds = resolveStandardTimerSeconds(
+          payload.countdownSeconds,
+          activeTimerRef.current,
+        );
         const filter: PhotoFilterId = isPhotoFilterId(payload.filter)
           ? payload.filter
           : activeFilterRef.current;
@@ -776,6 +802,7 @@ export function StandardBooth({
 
     return () => {
       unsubFilter();
+      unsubTimer();
       unsubShootStart();
       unsubPoseCountdown();
       unsubFrameUploaded();
@@ -803,6 +830,13 @@ export function StandardBooth({
     void sendEvent("standard_filter", { filter: filterId });
   };
 
+  const handleSelectTimer = (seconds: StandardTimerSeconds) => {
+    if (phase !== "ready") return;
+    setSelectedTimer(seconds);
+    activeTimerRef.current = seconds;
+    void sendEvent("standard_timer", { countdownSeconds: seconds });
+  };
+
   const isFriendCameraReady =
     partnerCameraReady || remoteVideoReady || Boolean(fallbackFrameUrl);
 
@@ -815,6 +849,7 @@ export function StandardBooth({
     void sendEvent("standard_shoot_start", {
       sessionId,
       filter: selectedFilter,
+      countdownSeconds: selectedTimer,
       initiatorId: participantId,
     });
   };
@@ -1096,6 +1131,11 @@ export function StandardBooth({
           </span>
 
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs text-[#23191e] ring-1 ring-[#eed2dc]">
+            <Timer className="h-3.5 w-3.5 text-[#d94c70]" />
+            {selectedTimer}s
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs text-[#23191e] ring-1 ring-[#eed2dc]">
             <Sparkles className="h-3.5 w-3.5 text-[#d94c70]" />
             {activeFilterDef.label}
           </span>
@@ -1288,7 +1328,10 @@ export function StandardBooth({
                                 aria-live="assertive"
                                 className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/20"
                               >
-                                <span className="font-display text-7xl text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)] sm:text-8xl">
+                                <span
+                                  data-testid="together-countdown"
+                                  className="font-display text-7xl text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)] sm:text-8xl"
+                                >
                                   {countdownValue}
                                 </span>
                               </div>
@@ -1442,6 +1485,46 @@ export function StandardBooth({
             </div>
           ) : (
             <>
+              {/* Synced Countdown Timer Selector (3s default, 5s, 10s) */}
+              <div className="rounded-2xl border border-[#eed2dc] bg-white/95 p-4 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display flex items-center gap-1.5 text-lg text-[#23191e]">
+                    <Timer className="h-4 w-4 text-[#d94c70]" />
+                    Timer
+                  </h3>
+                  <span className="text-xs text-[#8a6d78]">
+                    Per pose · Synced
+                  </span>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Countdown timer"
+                  className="mt-2.5 grid grid-cols-3 gap-2"
+                >
+                  {STANDARD_TIMER_OPTIONS.map((seconds) => {
+                    const active = selectedTimer === seconds;
+                    return (
+                      <button
+                        key={seconds}
+                        type="button"
+                        onClick={() => handleSelectTimer(seconds)}
+                        disabled={phase !== "ready"}
+                        aria-pressed={active}
+                        data-testid={`timer-option-${seconds}s`}
+                        className={`flex min-h-[46px] touch-manipulation items-center justify-center rounded-xl border px-3 py-2 text-base font-semibold transition ${
+                          active
+                            ? "border-[#d94c70] bg-[#fceef3] text-[#d94c70] shadow-2xs"
+                            : "border-[#eed2dc] bg-white text-[#23191e] hover:border-[#dbaec0]"
+                        } disabled:cursor-not-allowed disabled:opacity-55`}
+                      >
+                        {seconds}s
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="space-y-2">
                 {phase === "shooting" ? (
                   <button
@@ -1467,7 +1550,7 @@ export function StandardBooth({
                     ) : (
                       <>
                         <Camera className="h-5 w-5" />
-                        Start 4-pose shoot
+                        Start 4-pose shoot ({selectedTimer}s)
                       </>
                     )}
                   </button>

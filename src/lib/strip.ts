@@ -8,6 +8,33 @@ import {
 export const PHOTOBOOTH_STORAGE_BUCKET = "photobooth-private";
 export const STANDARD_TOTAL_POSES = 4;
 
+export const STANDARD_TIMER_OPTIONS = [3, 5, 10] as const;
+export type StandardTimerSeconds = (typeof STANDARD_TIMER_OPTIONS)[number];
+export const DEFAULT_STANDARD_TIMER_SECONDS: StandardTimerSeconds = 3;
+export const STANDARD_POSE_TRANSITION_MS = 1150;
+
+export function isStandardTimerSeconds(
+  value: unknown,
+): value is StandardTimerSeconds {
+  return (
+    typeof value === "number" &&
+    (STANDARD_TIMER_OPTIONS as readonly number[]).includes(value)
+  );
+}
+
+export function resolveStandardTimerSeconds(
+  value: unknown,
+  fallback: StandardTimerSeconds = DEFAULT_STANDARD_TIMER_SECONDS,
+): StandardTimerSeconds {
+  return isStandardTimerSeconds(value) ? value : fallback;
+}
+
+export function computePoseIntervalMs(
+  countdownSeconds: StandardTimerSeconds,
+): number {
+  return countdownSeconds * 1000 + STANDARD_POSE_TRANSITION_MS;
+}
+
 // Per-person half-frame dimensions (3:4 portrait — works naturally for both phone and laptop webcams)
 export const HALF_FRAME_WIDTH = 480;
 export const HALF_FRAME_HEIGHT = 640;
