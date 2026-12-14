@@ -35,6 +35,7 @@ import {
 } from "@/lib/couple";
 import {
   getPhotoFilter,
+  isPhotoFilterId,
   PHOTO_FILTERS,
   type PhotoFilterId,
 } from "@/lib/filters";
@@ -100,9 +101,20 @@ export function CoupleBooth({
   const [coupleState, setCoupleState] = useState<CoupleStateResponse | null>(
     null,
   );
+  // Each user's filter is strictly local (saved per room+user in sessionStorage across refreshes)
+  // so selecting a filter never changes the other person's camera.
+  const filterStorageKey = `duobooth:take-turns-filter:${roomCode}:${participantId}`;
+  const [selectedFilter, setSelectedFilter] = useState<PhotoFilterId>(() => {
+    if (typeof window === "undefined") return "none";
+    try {
+      const saved = window.sessionStorage.getItem(filterStorageKey);
+      return isPhotoFilterId(saved) ? saved : "none";
+    } catch {
+      return "none";
+    }
+  });
   const [isLoadingState, setIsLoadingState] = useState(true);
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
-  const [isUpdatingFilter, setIsUpdatingFilter] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
 
   const [countdownValue, setCountdownValue] = useState<number | null>(null);
@@ -308,6 +320,7 @@ export function CoupleBooth({
             slot2Urls: reveal.slot2Urls,
             roomCode,
             filterId,
+            filterLabel: "TAKE TURNS",
             modeLabel: "TAKE TURNS",
           }),
           COUPLE_REVEAL_TIMEOUT_MS,
@@ -559,46 +572,15 @@ export function CoupleBooth({
     void fetchCoupleState();
   };
 
-  const handleSelectFilter = async (filterId: PhotoFilterId) => {
+  const handleSelectFilter = (filterId: PhotoFilterId) => {
     if (!coupleState || coupleState.session.status !== "in_progress" || isCapturing) {
       return;
     }
-
-    setIsUpdatingFilter(true);
-    setBoothError(null);
-
+    setSelectedFilter(filterId);
     try {
-      const res = await fetch("/api/rooms/couple/filter", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          code: roomCode,
-          participantId,
-          sessionId: coupleState.session.id,
-          filter: filterId,
-        }),
-      });
-
-      if (!res.ok) {
-        await fetchCoupleState();
-        return;
-      }
-
-      const updated = (await res.json()) as CoupleStateResponse;
-      if (mountedRef.current) {
-        setCoupleState(updated);
-      }
-      await sendEvent("couple_state_changed", {
-        sessionId: updated.session.id,
-        filter: filterId,
-        triggeredBy: participantId,
-      });
+      window.sessionStorage.setItem(filterStorageKey, filterId);
     } catch {
-      setBoothError("Could not update filter. Please try again.");
-    } finally {
-      if (mountedRef.current) {
-        setIsUpdatingFilter(false);
-      }
+      // Ignore storage quota / private mode errors
     }
   };
 
@@ -704,7 +686,7 @@ export function CoupleBooth({
 
     const sessionId = coupleState.session.id;
     const poseIndex = coupleState.session.currentPose;
-    const filterId = coupleState.session.filter;
+    const filterId = selectedFilter;
 
     setBoothError(null);
     setIsCapturing(true);
@@ -826,7 +808,7 @@ export function CoupleBooth({
   };
 
   const session = coupleState?.session ?? null;
-  const activeFilter: PhotoFilterId = session?.filter ?? "none";
+  const activeFilter: PhotoFilterId = selectedFilter;
   const activeFilterDef = getPhotoFilter(activeFilter);
   const isCompleted = session?.status === "completed";
   const isMyTurn =
@@ -1337,14 +1319,14 @@ export function CoupleBooth({
                 </div>
               </div>
 
-              {/* Filter selector (persisted on server so refresh restores it) */}
+              {/* Per-user camera filter (only affects your own camera, saved locally on refresh) */}
               <div>
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#6b625b]">
-                    Strip filter
+                    Your filter
                   </h3>
                   <span className="text-xs text-[#8a7f76]">
-                    Synced &amp; saved on refresh
+                    Your camera only
                   </span>
                 </div>
 
@@ -1355,9 +1337,10 @@ export function CoupleBooth({
                       <button
                         key={filter.id}
                         type="button"
-                        onClick={() => void handleSelectFilter(filter.id)}
-                        disabled={isCapturing || isUpdatingFilter}
+                        onClick={() => handleSelectFilter(filter.id)}
+                        disabled={isCapturing}
                         aria-pressed={active}
+                        data-testid={`couple-filter-option-${filter.id}`}
                         className={`flex min-h-[60px] touch-manipulation flex-col items-start justify-center rounded-2xl border p-2.5 text-left transition ${
                           active
                             ? "border-[#1c1917] bg-[#faf6f0] shadow-xs"

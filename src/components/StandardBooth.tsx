@@ -38,6 +38,7 @@ import {
   composeVerticalStrip,
   computePoseIntervalMs,
   DEFAULT_STANDARD_TIMER_SECONDS,
+  formatStripFilterLabel,
   isStandardTimerSeconds,
   resolveStandardTimerSeconds,
   STANDARD_TIMER_OPTIONS,
@@ -139,7 +140,10 @@ export function StandardBooth({
   } = useCamera(true);
 
   const [phase, setPhase] = useState<BoothPhase>("ready");
+  // Each user controls ONLY their own filter; `friendFilter` tracks the partner's
+  // filter solely to style the friend's preview half without altering local state.
   const [selectedFilter, setSelectedFilter] = useState<PhotoFilterId>("none");
+  const [friendFilter, setFriendFilter] = useState<PhotoFilterId>("none");
   const [selectedTimer, setSelectedTimer] = useState<StandardTimerSeconds>(
     DEFAULT_STANDARD_TIMER_SECONDS,
   );
@@ -205,6 +209,7 @@ export function StandardBooth({
   // Refs to coordinate async shoot timers without stale closures
   const activeSessionRef = useRef<string | null>(null);
   const activeFilterRef = useRef<PhotoFilterId>("none");
+  const friendFilterRef = useRef<PhotoFilterId>("none");
   const activeTimerRef = useRef<StandardTimerSeconds>(
     DEFAULT_STANDARD_TIMER_SECONDS,
   );
@@ -227,6 +232,16 @@ export function StandardBooth({
   useEffect(() => {
     void onCameraReadyChange(cameraStatus === "ready");
   }, [cameraStatus, channelStatus, bothConnected, onCameraReadyChange]);
+
+  // Share our own active filter with the partner so they see our preview half styled accurately
+  // (never overwrites the partner's own filter choice).
+  useEffect(() => {
+    if (!bothConnected || channelStatus !== "connected") return;
+    void sendEvent("standard_filter", {
+      fromParticipantId: participantId,
+      filter: activeFilterRef.current,
+    });
+  }, [bothConnected, channelStatus, participantId, sendEvent]);
 
   useEffect(() => {
     return () => {
@@ -325,7 +340,11 @@ export function StandardBooth({
 
   // Assemble both full-quality local captures into the vertical strip PNG & upload to private Storage
   const assembleAndUploadStrip = useCallback(
-    async (sessionId: string, filterId: PhotoFilterId) => {
+    async (
+      sessionId: string,
+      myFilterId: PhotoFilterId,
+      partnerFilterId: PhotoFilterId,
+    ) => {
       if (assemblingStartedRef.current) return;
       assemblingStartedRef.current = true;
 
@@ -381,11 +400,14 @@ export function StandardBooth({
         if (activeSessionRef.current !== sessionId) return;
         setAssemblingStatus("Combining both halves into your photo strip…");
 
+        const slot1Filter = slot === 1 ? myFilterId : partnerFilterId;
+        const slot2Filter = slot === 2 ? myFilterId : partnerFilterId;
         const composedBlob = await composeVerticalStrip({
           slot1Urls: sessionUrls.slot1Urls,
           slot2Urls: sessionUrls.slot2Urls,
           roomCode,
-          filterId,
+          filterId: myFilterId,
+          filterLabel: formatStripFilterLabel(slot1Filter, slot2Filter),
           modeLabel: "TOGETHER",
         });
 
@@ -497,22 +519,25 @@ export function StandardBooth({
 
   // Capture local full-quality pose (plus instant remote preview freeze) and upload local pose
   const captureAndUploadPose = useCallback(
-    async (sessionId: string, poseIndex: number, filterId: PhotoFilterId) => {
+    async (sessionId: string, poseIndex: number) => {
       const videoEl = getVideoElement();
       if (!videoEl) {
         throw new Error("Camera preview is not active.");
       }
 
+      const myFilterId = activeFilterRef.current;
+      const partnerFilterId = friendFilterRef.current;
+
       // Trigger shutter flash
       setIsFlashing(true);
       scheduleTimeout(() => setIsFlashing(false), 220);
 
-      // Capture full-quality local frame + optional instant preview freeze of friend's WebRTC video
+      // Capture full-quality local frame (with OUR filter) + optional instant preview freeze of friend's video (with FRIEND'S filter)
       const remoteVideoEl = getRemoteVideoElement();
       const [localBlob, remotePreviewBlob] = await Promise.all([
-        captureFilteredFrameBlob(videoEl, filterId, true),
+        captureFilteredFrameBlob(videoEl, myFilterId, true),
         remoteVideoEl && remoteVideoEl.videoWidth > 0 && remoteVideoEl.videoHeight > 0
-          ? captureFilteredFrameBlob(remoteVideoEl, filterId, true).catch(
+          ? captureFilteredFrameBlob(remoteVideoEl, partnerFilterId, true).catch(
               () => null,
             )
           : Promise.resolve(null),
@@ -568,7 +593,7 @@ export function StandardBooth({
       if (poseIndex === STANDARD_TOTAL_POSES) {
         scheduleTimeout(() => {
           if (activeSessionRef.current === sessionId) {
-            void assembleAndUploadStrip(sessionId, filterId);
+            void assembleAndUploadStrip(sessionId, myFilterId, partnerFilterId);
           }
         }, 450);
       }
@@ -610,13 +635,18 @@ export function StandardBooth({
     setBoothError(null);
   }, [clearScheduledWork, revokeFrozenUrls, revokeStripUrl]);
 
-  // Subscribe to Realtime broadcast events for synced filter, countdown, uploads, and retake
+  // Subscribe to Realtime broadcast events for friend filter preview, synced countdown, uploads, and retake
   useEffect(() => {
     const unsubFilter = subscribeEvent("standard_filter", (payload) => {
-      if (phaseRef.current !== "ready") return;
+      const fromId =
+        typeof payload.fromParticipantId === "string"
+          ? payload.fromParticipantId
+          : null;
+      // Never let another user's filter selection overwrite our own filter state!
+      if (!fromId || fromId === participantId) return;
       if (isPhotoFilterId(payload.filter)) {
-        setSelectedFilter(payload.filter);
-        activeFilterRef.current = payload.filter;
+        setFriendFilter(payload.filter);
+        friendFilterRef.current = payload.filter;
       }
     });
 
@@ -631,9 +661,6 @@ export function StandardBooth({
     const unsubShootStart = subscribeEvent("standard_shoot_start", (payload) => {
       const sessionId =
         typeof payload.sessionId === "string" ? payload.sessionId : null;
-      const filter: PhotoFilterId = isPhotoFilterId(payload.filter)
-        ? payload.filter
-        : "none";
       const countdownSeconds = resolveStandardTimerSeconds(
         payload.countdownSeconds,
         activeTimerRef.current,
@@ -643,18 +670,26 @@ export function StandardBooth({
 
       if (!sessionId) return;
 
+      // Keep each user's own filter untouched; only sync friend's preview filter if included
+      if (
+        initiatorId &&
+        initiatorId !== participantId &&
+        isPhotoFilterId(payload.filter)
+      ) {
+        setFriendFilter(payload.filter);
+        friendFilterRef.current = payload.filter;
+      }
+
       clearScheduledWork();
       revokeFrozenUrls();
       revokeStripUrl();
 
       activeSessionRef.current = sessionId;
-      activeFilterRef.current = filter;
       activeTimerRef.current = countdownSeconds;
       uploadPromisesRef.current = [];
       uploadedKeysRef.current.clear();
       assemblingStartedRef.current = false;
 
-      setSelectedFilter(filter);
       setSelectedTimer(countdownSeconds);
       setPhase("shooting");
       setCurrentPose(1);
@@ -680,7 +715,6 @@ export function StandardBooth({
             void sendEvent("standard_pose_countdown", {
               sessionId,
               poseIndex,
-              filter,
               countdownSeconds,
             });
           }, delay);
@@ -699,9 +733,6 @@ export function StandardBooth({
           payload.countdownSeconds,
           activeTimerRef.current,
         );
-        const filter: PhotoFilterId = isPhotoFilterId(payload.filter)
-          ? payload.filter
-          : activeFilterRef.current;
 
         if (
           !sessionId ||
@@ -732,16 +763,14 @@ export function StandardBooth({
             if (!captured) {
               captured = true;
               setCountdownValue(null);
-              void captureAndUploadPose(sessionId, poseIndex, filter).catch(
-                (err) => {
-                  const message =
-                    err instanceof Error
-                      ? err.message
-                      : "Could not capture frame.";
-                  setBoothError(message);
-                  resetToReady();
-                },
-              );
+              void captureAndUploadPose(sessionId, poseIndex).catch((err) => {
+                const message =
+                  err instanceof Error
+                    ? err.message
+                    : "Could not capture frame.";
+                setBoothError(message);
+                resetToReady();
+              });
             }
             return;
           }
@@ -827,7 +856,12 @@ export function StandardBooth({
     if (phase !== "ready") return;
     setSelectedFilter(filterId);
     activeFilterRef.current = filterId;
-    void sendEvent("standard_filter", { filter: filterId });
+    // Tell the partner what filter OUR camera is using so our half in their preview matches,
+    // without ever modifying their own filter state.
+    void sendEvent("standard_filter", {
+      fromParticipantId: participantId,
+      filter: filterId,
+    });
   };
 
   const handleSelectTimer = (seconds: StandardTimerSeconds) => {
@@ -888,6 +922,7 @@ export function StandardBooth({
   };
 
   const activeFilterDef = getPhotoFilter(selectedFilter);
+  const friendFilterDef = getPhotoFilter(friendFilter);
   const canStartShoot =
     phase === "ready" &&
     bothConnected &&
@@ -964,6 +999,7 @@ export function StandardBooth({
               autoPlay
               playsInline
               muted
+              data-testid="local-live-video"
               className="h-full w-full object-cover"
               style={{
                 transform: "scaleX(-1)",
@@ -1007,8 +1043,8 @@ export function StandardBooth({
             }`}
             style={{
               transform: "scaleX(-1)",
-              filter: activeFilterDef.cssFilter,
-              WebkitFilter: activeFilterDef.cssFilter,
+              filter: friendFilterDef.cssFilter,
+              WebkitFilter: friendFilterDef.cssFilter,
             }}
           />
 
@@ -1020,17 +1056,17 @@ export function StandardBooth({
               data-testid="remote-relay-preview"
               className="absolute inset-0 h-full w-full object-cover"
               style={{
-                filter: activeFilterDef.cssFilter,
-                WebkitFilter: activeFilterDef.cssFilter,
+                filter: friendFilterDef.cssFilter,
+                WebkitFilter: friendFilterDef.cssFilter,
               }}
             />
           )}
 
-          {(remoteVideoReady || showRelayImg) && activeFilterDef.previewOverlay && (
+          {(remoteVideoReady || showRelayImg) && friendFilterDef.previewOverlay && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
-              style={{ background: activeFilterDef.previewOverlay }}
+              style={{ background: friendFilterDef.previewOverlay }}
             />
           )}
 
@@ -1567,14 +1603,14 @@ export function StandardBooth({
                 )}
               </div>
 
-              {/* Synced Filters (apply to BOTH halves!) */}
+              {/* Per-User Camera Filters (only affects YOUR camera!) */}
               <div className="rounded-2xl border border-[#eed2dc] bg-white/95 p-4 shadow-xs">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-lg text-[#23191e]">
-                    Filters
+                    Your filter
                   </h3>
                   <span className="text-xs text-[#8a6d78]">
-                    Synced on both halves
+                    Your camera only
                   </span>
                 </div>
 
@@ -1588,6 +1624,7 @@ export function StandardBooth({
                         onClick={() => handleSelectFilter(filter.id)}
                         disabled={phase !== "ready"}
                         aria-pressed={active}
+                        data-testid={`filter-option-${filter.id}`}
                         className={`flex min-h-[54px] touch-manipulation flex-col items-center justify-center rounded-xl border p-2 text-center transition ${
                           active
                             ? "border-[#d94c70] bg-[#fceef3] shadow-2xs"
