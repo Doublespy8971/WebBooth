@@ -270,11 +270,24 @@ async function loadImageFromSignedUrl(
 
 export type StripModeLabel = "TOGETHER" | "TAKE TURNS";
 
+export function formatStripFilterLabel(
+  slot1Filter: PhotoFilterId,
+  slot2Filter?: PhotoFilterId,
+): string {
+  const firstLabel = getPhotoFilter(slot1Filter).label.toUpperCase();
+  if (!slot2Filter || slot1Filter === slot2Filter) {
+    return firstLabel;
+  }
+  const secondLabel = getPhotoFilter(slot2Filter).label.toUpperCase();
+  return `${firstLabel} + ${secondLabel}`;
+}
+
 export interface ComposeVerticalStripInput {
   slot1Urls: string[];
   slot2Urls: string[];
   roomCode: string;
   filterId: PhotoFilterId;
+  filterLabel?: string;
   modeLabel?: StripModeLabel;
   capturedAt?: Date;
 }
@@ -322,6 +335,7 @@ export async function composeVerticalStrip({
   slot2Urls,
   roomCode,
   filterId,
+  filterLabel: customFilterLabel,
   modeLabel = "TOGETHER",
   capturedAt = new Date(),
 }: ComposeVerticalStripInput): Promise<Blob> {
@@ -437,7 +451,8 @@ export async function composeVerticalStrip({
     ctx.textBaseline = "middle";
     ctx.fillText("Duo Booth", STRIP_WIDTH / 2, footerTop + 68);
 
-    const filterLabel = getPhotoFilter(filterId).label.toUpperCase();
+    const filterLabel =
+      customFilterLabel ?? getPhotoFilter(filterId).label.toUpperCase();
     const formattedDate = capturedAt.toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",

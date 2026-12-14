@@ -14,6 +14,7 @@ import {
   computeCenterCrop,
   computePoseIntervalMs,
   DEFAULT_STANDARD_TIMER_SECONDS,
+  formatStripFilterLabel,
   HALF_FRAME_HEIGHT,
   HALF_FRAME_WIDTH,
   isStandardTimerSeconds,
@@ -134,5 +135,12 @@ describe("Together (Standard) mode countdown timer options", () => {
     assert.equal(computePoseIntervalMs(3), 3000 + STANDARD_POSE_TRANSITION_MS);
     assert.equal(computePoseIntervalMs(5), 5000 + STANDARD_POSE_TRANSITION_MS);
     assert.equal(computePoseIntervalMs(10), 10000 + STANDARD_POSE_TRANSITION_MS);
+  });
+
+  it("formats per-user strip filter labels cleanly whether filters match or differ", () => {
+    assert.equal(formatStripFilterLabel("none", "none"), "NONE");
+    assert.equal(formatStripFilterLabel("warm", "warm"), "WARM");
+    assert.equal(formatStripFilterLabel("bw", "warm"), "B&W + WARM");
+    assert.equal(formatStripFilterLabel("sepia"), "SEPIA");
   });
 });
