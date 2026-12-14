@@ -146,7 +146,16 @@ export function useRoomPresence({
   const joinedAtRef = useRef<string>(new Date().toISOString());
   const cameraReadyRef = useRef<boolean>(false);
   const musicReadyKeyRef = useRef<string | null>(null);
+  const lastTrackedSnapshotRef = useRef<string | null>(null);
+  const trackTimerRef = useRef<number | null>(null);
   const listenersRef = useRef<Map<string, Set<BroadcastHandler>>>(new Map());
+
+  const clearTrackTimer = useCallback(() => {
+    if (trackTimerRef.current !== null) {
+      window.clearTimeout(trackTimerRef.current);
+      trackTimerRef.current = null;
+    }
+  }, []);
 
   // Sync initialMode when entering a room that already has a saved mode
   useEffect(() => {
@@ -154,6 +163,8 @@ export function useRoomPresence({
   }, [initialMode, roomCode]);
 
   const disconnect = useCallback(async () => {
+    clearTrackTimer();
+    lastTrackedSnapshotRef.current = null;
     const channel = channelRef.current;
     channelRef.current = null;
     if (!channel) return;
@@ -170,7 +181,7 @@ export function useRoomPresence({
     } catch {
       // Ignore cleanup errors
     }
-  }, []);
+  }, [clearTrackTimer]);
 
   useEffect(() => {
     if (!roomCode || !participantId || !slot) {
@@ -270,6 +281,9 @@ export function useRoomPresence({
 
       if (status === "SUBSCRIBED") {
         setChannelStatus("connected");
+        clearTrackTimer();
+        const snapshot = `${cameraReadyRef.current}|${musicReadyKeyRef.current ?? ""}`;
+        lastTrackedSnapshotRef.current = snapshot;
         try {
           await channel.track({
             participantId,
@@ -279,6 +293,7 @@ export function useRoomPresence({
             musicReadyKey: musicReadyKeyRef.current,
           });
         } catch (err) {
+          lastTrackedSnapshotRef.current = null;
           console.error("[WebBooth] Presence track error:", err);
         }
       } else if (status === "CLOSED" || status === "TIMED_OUT") {
@@ -306,6 +321,8 @@ export function useRoomPresence({
 
     return () => {
       cancelled = true;
+      clearTrackTimer();
+      lastTrackedSnapshotRef.current = null;
       window.removeEventListener("pagehide", handlePageHide);
       if (channelRef.current === channel) {
         channelRef.current = null;
@@ -314,7 +331,7 @@ export function useRoomPresence({
         void supabase.removeChannel(channel);
       });
     };
-  }, [roomCode, participantId, slot]);
+  }, [roomCode, participantId, slot, clearTrackTimer]);
 
   const broadcastMode = useCallback(async (mode: RoomMode | null) => {
     setSelectedMode(mode);
@@ -331,44 +348,60 @@ export function useRoomPresence({
     }
   }, []);
 
-  const setCameraReady = useCallback(
-    async (ready: boolean) => {
-      cameraReadyRef.current = ready;
-      const channel = channelRef.current;
-      if (!channel || !participantId || !slot) return;
+  // Coalesce & deduplicate presence track updates so rapid mode switches never hit
+  // Supabase Realtime's per-client presence rate limit.
+  const schedulePresenceTrack = useCallback(() => {
+    const channel = channelRef.current;
+    if (!channel || !participantId || !slot) return;
+
+    const desiredSnapshot = `${cameraReadyRef.current}|${musicReadyKeyRef.current ?? ""}`;
+    if (lastTrackedSnapshotRef.current === desiredSnapshot) {
+      clearTrackTimer();
+      return;
+    }
+
+    if (trackTimerRef.current !== null) {
+      return;
+    }
+
+    trackTimerRef.current = window.setTimeout(async () => {
+      trackTimerRef.current = null;
+      const activeChannel = channelRef.current;
+      if (!activeChannel || !participantId || !slot) return;
+
+      const snapshot = `${cameraReadyRef.current}|${musicReadyKeyRef.current ?? ""}`;
+      if (lastTrackedSnapshotRef.current === snapshot) return;
+
+      lastTrackedSnapshotRef.current = snapshot;
       try {
-        await channel.track({
+        await activeChannel.track({
           participantId,
           slot,
           joinedAt: joinedAtRef.current,
-          cameraReady: ready,
+          cameraReady: cameraReadyRef.current,
           musicReadyKey: musicReadyKeyRef.current,
         });
       } catch {
+        lastTrackedSnapshotRef.current = null;
         // Presence will re-track on next subscribe if disconnected
       }
+    }, 250);
+  }, [participantId, slot, clearTrackTimer]);
+
+  const setCameraReady = useCallback(
+    async (ready: boolean) => {
+      cameraReadyRef.current = ready;
+      schedulePresenceTrack();
     },
-    [participantId, slot],
+    [schedulePresenceTrack],
   );
 
   const setMusicReadyKey = useCallback(
     async (readyKey: string | null) => {
       musicReadyKeyRef.current = readyKey;
-      const channel = channelRef.current;
-      if (!channel || !participantId || !slot) return;
-      try {
-        await channel.track({
-          participantId,
-          slot,
-          joinedAt: joinedAtRef.current,
-          cameraReady: cameraReadyRef.current,
-          musicReadyKey: readyKey,
-        });
-      } catch {
-        // Presence will re-track on next subscribe if disconnected
-      }
+      schedulePresenceTrack();
     },
-    [participantId, slot],
+    [schedulePresenceTrack],
   );
 
   const sendEvent = useCallback(
