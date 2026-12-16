@@ -62,13 +62,13 @@ export async function POST(request: Request) {
         );
       }
       path = buildFrameStoragePath(
-        verification.roomId,
+        verification.storageFolder,
         sessionId,
         verification.slot,
         poseIndex,
       );
     } else {
-      path = buildStripStoragePath(verification.roomId, sessionId);
+      path = buildStripStoragePath(verification.storageFolder, sessionId);
     }
 
     const supabase = getSupabaseServerClient();

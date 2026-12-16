@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { formatRoomStorageFolder } from "@/lib/rooms";
 import { PHOTOBOOTH_STORAGE_BUCKET } from "@/lib/strip";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -76,7 +77,7 @@ export async function deleteExpiredRoomPhotosAndRows(): Promise<ExpiredCleanupRe
 
   const { data: expiredRooms, error: queryError } = await supabase
     .from("rooms")
-    .select("id, code")
+    .select("id, code, created_at")
     .lte("expires_at", nowIso)
     .limit(EXPIRED_ROOMS_BATCH_LIMIT);
 
@@ -94,12 +95,23 @@ export async function deleteExpiredRoomPhotosAndRows(): Promise<ExpiredCleanupRe
 
   for (const room of expiredRooms) {
     try {
-      const prefix = `rooms/${room.id}`;
-      const paths = await listAllStoragePathsUnderPrefix(
-        supabase,
-        PHOTOBOOTH_STORAGE_BUCKET,
-        prefix,
-      );
+      // Check both the date-timestamp folder and legacy UUID folder so old rooms also clean up cleanly
+      const prefixes = new Set<string>([`rooms/${room.id}`]);
+      if (room.created_at && room.code) {
+        prefixes.add(
+          `rooms/${formatRoomStorageFolder(room.created_at, room.code)}`,
+        );
+      }
+
+      const paths: string[] = [];
+      for (const prefix of prefixes) {
+        const prefixPaths = await listAllStoragePathsUnderPrefix(
+          supabase,
+          PHOTOBOOTH_STORAGE_BUCKET,
+          prefix,
+        );
+        paths.push(...prefixPaths);
+      }
 
       for (let i = 0; i < paths.length; i += STORAGE_REMOVE_BATCH_SIZE) {
         const batch = paths.slice(i, i + STORAGE_REMOVE_BATCH_SIZE);

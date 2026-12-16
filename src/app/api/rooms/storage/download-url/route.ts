@@ -43,7 +43,7 @@ export async function POST(request: Request) {
       return verification.response;
     }
 
-    const path = buildStripStoragePath(verification.roomId, sessionId);
+    const path = buildStripStoragePath(verification.storageFolder, sessionId);
     const filename = `duobooth-together-${verification.code.toLowerCase()}.png`;
     const supabase = getSupabaseServerClient();
 
