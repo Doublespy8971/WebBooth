@@ -91,18 +91,18 @@ interface VerifyParticipantRpcResult {
 
 export type VerifiedParticipantResult =
   | {
-      ok: true;
-      roomId: string;
-      /** Human-readable UTC date-timestamp folder name used under `rooms/` in Supabase Storage. */
-      storageFolder: string;
-      code: string;
-      slot: RoomSlot;
-      expiresAt: string;
-    }
+    ok: true;
+    roomId: string;
+    /** Human-readable UTC date-timestamp folder name used under `rooms/` in Supabase Storage. */
+    storageFolder: string;
+    code: string;
+    slot: RoomSlot;
+    expiresAt: string;
+  }
   | {
-      ok: false;
-      response: NextResponse<RoomErrorResponse>;
-    };
+    ok: false;
+    response: NextResponse<RoomErrorResponse>;
+  };
 
 /**
  * Derives the deterministic Supabase Storage folder name (`YYYY-MM-DD_HH-MM-SS_CODE`)
