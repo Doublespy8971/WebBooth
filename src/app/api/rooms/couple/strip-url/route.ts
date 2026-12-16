@@ -5,8 +5,8 @@ import { PHOTOBOOTH_STORAGE_BUCKET } from "@/lib/strip";
 import {
   handleRouteError,
   handleSupabaseRpcError,
-  resolveRoomStorageFolderServer,
   roomErrorJson,
+  verifyRoomParticipantServer,
 } from "@/lib/supabase/api-helpers";
 import {
   mapCoupleRpcError,
@@ -47,11 +47,19 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseServerClient();
-    const { data, error } = await supabase.rpc("get_or_create_couple_session", {
-      p_code: code,
-      p_participant_id: participantId,
-    });
+    const [verification, rpcRes] = await Promise.all([
+      verifyRoomParticipantServer(code, participantId),
+      supabase.rpc("get_or_create_couple_session", {
+        p_code: code,
+        p_participant_id: participantId,
+      }),
+    ]);
 
+    if (!verification.ok) {
+      return verification.response;
+    }
+
+    const { data, error } = rpcRes;
     if (error) {
       return handleSupabaseRpcError("POST /api/rooms/couple/strip-url", error);
     }
@@ -85,11 +93,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const storageFolder = await resolveRoomStorageFolderServer(
-      result.room_id,
-      code,
-    );
-    const path = buildCoupleStripPath(storageFolder, sessionId);
+    const path = buildCoupleStripPath(verification.storageFolder, sessionId);
 
     if (action === "upload") {
       const { data: signed, error: storageError } = await supabase.storage
