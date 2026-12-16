@@ -48,10 +48,10 @@ export async function POST(request: Request) {
     const slot2Paths: string[] = [];
     for (let pose = 1; pose <= STANDARD_TOTAL_POSES; pose++) {
       slot1Paths.push(
-        buildFrameStoragePath(verification.roomId, sessionId, 1, pose),
+        buildFrameStoragePath(verification.storageFolder, sessionId, 1, pose),
       );
       slot2Paths.push(
-        buildFrameStoragePath(verification.roomId, sessionId, 2, pose),
+        buildFrameStoragePath(verification.storageFolder, sessionId, 2, pose),
       );
     }
 

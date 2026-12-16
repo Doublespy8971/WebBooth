@@ -2,10 +2,12 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import {
+  formatRoomStorageFolder,
   getRoomErrorCopy,
   isValidRoomCode,
   isValidUuid,
   normalizeRoomCode,
+  ROOM_TTL_HOURS,
   type RoomErrorCode,
   type RoomErrorResponse,
   type RoomSlot,
@@ -91,6 +93,8 @@ export type VerifiedParticipantResult =
   | {
       ok: true;
       roomId: string;
+      /** Human-readable UTC date-timestamp folder name used under `rooms/` in Supabase Storage. */
+      storageFolder: string;
       code: string;
       slot: RoomSlot;
       expiresAt: string;
@@ -99,6 +103,39 @@ export type VerifiedParticipantResult =
       ok: false;
       response: NextResponse<RoomErrorResponse>;
     };
+
+/**
+ * Resolves the deterministic Supabase Storage folder name (`YYYY-MM-DD_HH-MM-SS_CODE`)
+ * from a room's immutable `created_at` timestamp and 6-character code.
+ */
+export async function resolveRoomStorageFolderServer(
+  roomId: string,
+  fallbackCode?: string,
+  fallbackExpiresAt?: string,
+): Promise<string> {
+  const supabase = getSupabaseServerClient();
+  const { data } = await supabase
+    .from("rooms")
+    .select("created_at, code")
+    .eq("id", roomId)
+    .maybeSingle();
+
+  if (data?.created_at && data?.code) {
+    return formatRoomStorageFolder(data.created_at, data.code);
+  }
+
+  if (fallbackExpiresAt && fallbackCode) {
+    const expiresMs = Date.parse(fallbackExpiresAt);
+    if (!Number.isNaN(expiresMs)) {
+      return formatRoomStorageFolder(
+        new Date(expiresMs - ROOM_TTL_HOURS * 60 * 60 * 1000),
+        fallbackCode,
+      );
+    }
+  }
+
+  return roomId;
+}
 
 /**
  * Validates room code + participant UUID and enforces room existence,
@@ -143,17 +180,24 @@ export async function verifyRoomParticipantServer(
       return { ok: false, response: roomErrorJson("ROOM_EXPIRED", 410) };
     case "forbidden":
       return { ok: false, response: roomErrorJson("FORBIDDEN", 403) };
-    case "ok":
+    case "ok": {
       if (!result.room_id || !result.code || !result.slot || !result.expires_at) {
         return { ok: false, response: roomErrorJson("SERVER_ERROR", 500) };
       }
+      const storageFolder = await resolveRoomStorageFolderServer(
+        result.room_id,
+        result.code,
+        result.expires_at,
+      );
       return {
         ok: true,
         roomId: result.room_id,
+        storageFolder,
         code: result.code,
         slot: result.slot,
         expiresAt: result.expires_at,
       };
+    }
     default:
       return { ok: false, response: roomErrorJson("SERVER_ERROR", 500) };
   }

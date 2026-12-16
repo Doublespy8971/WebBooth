@@ -10,6 +10,7 @@ import { PHOTOBOOTH_STORAGE_BUCKET } from "@/lib/strip";
 import {
   handleRouteError,
   handleSupabaseRpcError,
+  resolveRoomStorageFolderServer,
   roomErrorJson,
 } from "@/lib/supabase/api-helpers";
 import {
@@ -79,8 +80,12 @@ export async function POST(request: Request) {
       return roomErrorJson("SERVER_ERROR", 500);
     }
 
-    const path = buildCoupleFramePath(
+    const storageFolder = await resolveRoomStorageFolderServer(
       result.room_id,
+      code,
+    );
+    const path = buildCoupleFramePath(
+      storageFolder,
       result.session_id,
       result.slot,
       result.pose_index,

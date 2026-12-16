@@ -50,7 +50,7 @@ export async function POST(request: Request) {
 
     // Derive deterministic storage path strictly on the server (never trust client paths)
     const storagePath = buildCoupleFramePath(
-      verification.roomId,
+      verification.storageFolder,
       sessionId,
       verification.slot,
       poseIndex,

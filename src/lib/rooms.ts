@@ -88,6 +88,29 @@ export function getRoomChannelName(code: string): string {
 }
 
 /**
+ * Formats a deterministic, sortable UTC Supabase Storage folder name for a room:
+ * `YYYY-MM-DD_HH-MM-SS_CODE` (e.g. `2026-12-16_16-05-28_AB12CD`).
+ */
+export function formatRoomStorageFolder(
+  createdAt: string | Date,
+  roomCode: string,
+): string {
+  const date = createdAt instanceof Date ? createdAt : new Date(createdAt);
+  const safeDate = Number.isNaN(date.getTime()) ? new Date(0) : date;
+  const pad = (value: number) => String(value).padStart(2, "0");
+
+  const yyyy = safeDate.getUTCFullYear();
+  const mm = pad(safeDate.getUTCMonth() + 1);
+  const dd = pad(safeDate.getUTCDate());
+  const hh = pad(safeDate.getUTCHours());
+  const min = pad(safeDate.getUTCMinutes());
+  const ss = pad(safeDate.getUTCSeconds());
+  const normalizedCode = normalizeRoomCode(roomCode);
+
+  return `${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}_${normalizedCode}`;
+}
+
+/**
  * Formats remaining room lifetime for display.
  */
 export function formatRemainingTime(

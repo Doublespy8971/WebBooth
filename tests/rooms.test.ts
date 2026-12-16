@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   formatRemainingTime,
+  formatRoomStorageFolder,
   generateRoomCode,
   getRoomChannelName,
   getRoomErrorCopy,
@@ -46,6 +47,20 @@ describe("Room code generation & validation", () => {
 
   it("builds deterministic Realtime channel names", () => {
     assert.equal(getRoomChannelName(" ab3k9q "), "photobooth-room:AB3K9Q");
+  });
+
+  it("formats sortable UTC date-timestamp Supabase Storage room folder names", () => {
+    assert.equal(
+      formatRoomStorageFolder("2026-12-16T16:05:28.412Z", "ab12cd"),
+      "2026-12-16_16-05-28_AB12CD",
+    );
+    assert.equal(
+      formatRoomStorageFolder(new Date("2026-01-03T04:07:09Z"), " k9m2p4 "),
+      "2026-01-03_04-07-09_K9M2P4",
+    );
+    const earlier = formatRoomStorageFolder("2026-12-16T09:00:00Z", "ZZZ999");
+    const later = formatRoomStorageFolder("2026-12-16T10:00:00Z", "AAA222");
+    assert.ok(earlier < later, "Folder names should sort chronologically");
   });
 });
 

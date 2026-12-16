@@ -5,6 +5,7 @@ import { PHOTOBOOTH_STORAGE_BUCKET } from "@/lib/strip";
 import {
   handleRouteError,
   handleSupabaseRpcError,
+  resolveRoomStorageFolderServer,
   roomErrorJson,
 } from "@/lib/supabase/api-helpers";
 import {
@@ -84,7 +85,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const path = buildCoupleStripPath(result.room_id, sessionId);
+    const storageFolder = await resolveRoomStorageFolderServer(
+      result.room_id,
+      code,
+    );
+    const path = buildCoupleStripPath(storageFolder, sessionId);
 
     if (action === "upload") {
       const { data: signed, error: storageError } = await supabase.storage
