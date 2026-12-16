@@ -105,35 +105,21 @@ export type VerifiedParticipantResult =
     };
 
 /**
- * Resolves the deterministic Supabase Storage folder name (`YYYY-MM-DD_HH-MM-SS_CODE`)
- * from a room's immutable `created_at` timestamp and 6-character code.
+ * Derives the deterministic Supabase Storage folder name (`YYYY-MM-DD_HH-MM-SS_CODE`)
+ * from a room's `expires_at` timestamp (`created_at + 24h`) and 6-character code.
  */
-export async function resolveRoomStorageFolderServer(
+export function deriveRoomStorageFolderFromExpiry(
   roomId: string,
-  fallbackCode?: string,
-  fallbackExpiresAt?: string,
-): Promise<string> {
-  const supabase = getSupabaseServerClient();
-  const { data } = await supabase
-    .from("rooms")
-    .select("created_at, code")
-    .eq("id", roomId)
-    .maybeSingle();
-
-  if (data?.created_at && data?.code) {
-    return formatRoomStorageFolder(data.created_at, data.code);
+  code: string,
+  expiresAt: string,
+): string {
+  const expiresMs = Date.parse(expiresAt);
+  if (!Number.isNaN(expiresMs)) {
+    return formatRoomStorageFolder(
+      new Date(expiresMs - ROOM_TTL_HOURS * 60 * 60 * 1000),
+      code,
+    );
   }
-
-  if (fallbackExpiresAt && fallbackCode) {
-    const expiresMs = Date.parse(fallbackExpiresAt);
-    if (!Number.isNaN(expiresMs)) {
-      return formatRoomStorageFolder(
-        new Date(expiresMs - ROOM_TTL_HOURS * 60 * 60 * 1000),
-        fallbackCode,
-      );
-    }
-  }
-
   return roomId;
 }
 
@@ -184,7 +170,7 @@ export async function verifyRoomParticipantServer(
       if (!result.room_id || !result.code || !result.slot || !result.expires_at) {
         return { ok: false, response: roomErrorJson("SERVER_ERROR", 500) };
       }
-      const storageFolder = await resolveRoomStorageFolderServer(
+      const storageFolder = deriveRoomStorageFolderFromExpiry(
         result.room_id,
         result.code,
         result.expires_at,
